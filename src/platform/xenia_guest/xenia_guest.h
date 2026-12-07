@@ -45,9 +45,13 @@ void hel_mesh_release_all(void);
 typedef enum {
     HEL_SHADER_UNLIT = 0,
     HEL_SHADER_SHADED = 1,
-    HEL_SHADER_TEXTURED = 2
+    HEL_SHADER_TEXTURED = 2,
+    HEL_SHADER_TEXTURED_LIT = 3
 } HelShaderKind;
 
+/* Explicit lit 3D texture path; legacy textured UI and unlit draws stay unchanged. */
+int hel_draw_textured_lit(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
+    const HelDrawParams *params, HelTexture texture);
 int hel_shaders_validate(void);
 void hel_shaders_emit(void);
 void hel_shaders_emit_kind(HelShaderKind kind);
@@ -82,6 +86,8 @@ void hel_shader_gpu_probe_constants(void);
    hel_frame_begin and hel_frame_present, like everything else that writes the
    ring. */
 void hel_texture_bind(HelTexture texture);
+/* True only while an uploaded texture still belongs to a live, non-retired owner. */
+int hel_texture_is_live(HelTexture texture);
 /* Validates and copies a native X3T1 payload directly, retaining the ordinary fenced lifetime. */
 int hel_texture_create_native(const uint8_t *colors, uint32_t colors_length,
     uint32_t width, uint32_t height, HelTexture *out_texture);

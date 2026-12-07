@@ -13,7 +13,7 @@ namespace helengine.x360.builder;
 public sealed class Xbox360SceneCompatibilityValidator {
     /// <summary>Runtime feature ids the Xbox 360 runtime implements today.</summary>
     static readonly HashSet<string> SupportedFeatures =
-        new(StringComparer.OrdinalIgnoreCase) { "scene", "mesh", "camera", "material" };
+        new(StringComparer.OrdinalIgnoreCase) { "scene", "mesh", "camera", "material", "physics3d.box_box_contact", "physics3d.sphere_sphere_contact", "physics3d.sphere_box_contact" };
 
     /// <summary>Throws when the manifest asks for more than this target can run.</summary>
     /// <param name="manifest">Cooked build manifest produced by the editor build graph.</param>

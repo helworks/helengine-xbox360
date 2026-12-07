@@ -95,6 +95,10 @@ int hel_ui_set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
    row by row with no padding; the backend pads rows to the alignment the
    hardware needs. */
 typedef uint32_t HelTexture;
+/* Draws an existing opaque scene mesh with the legacy unlit texture shader.
+   Keeps scene depth testing/writes and back-face culling; never enables UI blending. */
+int hel_draw_textured(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
+                      const HelDrawParams *params, HelTexture texture);
 int hel_texture_create(const uint8_t *rgba, uint32_t width, uint32_t height,
                        HelTexture *out_texture);
 /// Retires an owned handle without freeing memory still referenced by the current GPU frame.

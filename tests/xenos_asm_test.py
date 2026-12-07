@@ -61,6 +61,24 @@ class AluEncoding(unittest.TestCase):
         self.assertEqual(bits(d2, 24, 5), 2)
 
 
+class ScalarEncoding(unittest.TestCase):
+    def test_rsqf_uses_scalar_destination_mask_opcode_and_src3_w_swizzle(self):
+        d0,d1,d2=xa.encode_scalar("rsqf",xa.parse_dest("r6.xy"),[xa.parse_src("r5.xxxx")])
+        self.assertEqual(bits(d0,8,6),6)
+        self.assertEqual(bits(d0,16,4),0)
+        self.assertEqual(bits(d0,20,4),3)
+        self.assertEqual(bits(d0,26,6),21)
+        self.assertEqual(bits(d2,0,8),5)
+        self.assertEqual(bits(d2,29,1),1)
+        # The scalar lane reads W after a component-relative swizzle: (3+1)&3=X.
+        self.assertEqual((3+bits(d1,6,2))&3,0)
+    def test_rsqf_rejects_export_constant_and_out_of_range_register(self):
+        for dest,src in (("o0","r1"),("r64","r1"),("r1","c2"),("r1","r64")):
+            with self.subTest(dest=dest,src=src),self.assertRaises(xa.AsmError):
+                xa.encode_scalar("rsqf",xa.parse_dest(dest),[xa.parse_src(src)])
+        with self.assertRaises(xa.AsmError):xa.encode_scalar("rsqf",xa.parse_dest("r0"),[])
+
+
 class FetchEncoding(unittest.TestCase):
     def test_uploaded_rgba8888_texture_uses_xenos_format_six(self):
         header = pathlib.Path(__file__).resolve().parents[1] / (

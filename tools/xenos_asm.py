@@ -131,6 +131,24 @@ def encode_alu(op_name, dest, srcs, predicated=False):
     return [d0 & 0xFFFFFFFF, d1 & 0xFFFFFFFF, d2 & 0xFFFFFFFF]
 
 
+def encode_scalar(op_name, dest, srcs):
+    """Bounded RSQ_FF encoding from xenia-canary f21ebd49e ucode.h.
+
+    The scalar source is src3.w after component-relative swizzle. Scalar writes
+    have a separate destination and mask; the vector operation writes nothing.
+    """
+    if op_name != "rsqf" or len(srcs) != 1:
+        raise AsmError("rsqf takes one source")
+    kind, index, mask = dest
+    is_temp, register, negate, swizzle = srcs[0]
+    if kind != "reg" or not 0 <= index < 64 or not is_temp or not 0 <= register < 64:
+        raise AsmError("rsqf requires temporary registers r0..r63")
+    d0 = (index << 8) | (mask << 20) | (21 << 26)
+    d1 = swizzle | (int(negate) << 24)
+    d2 = register | (2 << 24) | (1 << 29) | (1 << 30) | (1 << 31)
+    return [d0, d1, d2]
+
+
 def encode_vfetch(dest_reg, dest_swz, src_reg, src_component, fetch_constant,
                   stride, offset, fmt, mini, rounded):
     if not 0 <= fetch_constant < 96:
@@ -330,6 +348,9 @@ def assemble(source):
                     code = encode_tfetch(dest_reg, dest_swz, int(src.group(1)),
                                          src_swz, int(tf.group(1)))
                     blocks[-1]["instrs"].append(("fetch", serialize, code, line))
+                elif head == "rsqf":
+                    code = encode_scalar(head, parse_dest(args[0]), [parse_src(a) for a in args[1:]])
+                    blocks[-1]["instrs"].append(("alu", serialize, code, line))
                 elif head in VECTOR_OPS:
                     dest = parse_dest(args[0])
                     srcs = [parse_src(a) for a in args[1:]]

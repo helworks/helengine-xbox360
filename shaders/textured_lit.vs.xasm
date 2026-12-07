@@ -1,0 +1,32 @@
+# Explicit textured Lambert: normal matrix c4..c6 is a uniformly scaled
+# inverse transpose of model-world; RSQ_FF renormalizes per vertex (zero stays zero).
+# c0..c3 MVP; c8 basecolor; c9 surface-to-light; c10 ambient.xyz/alpha1;
+# c11 lightRGB*intensity/alpha0; c12 zero. UV and pixel texture sampling unchanged.
+exec
+  vfetch_full r1.xyz1, r0.x, vf0, stride=12, offset=0, format=32_32_32_FLOAT
+  vfetch_mini r2.xyz0, offset=3, format=32_32_32_FLOAT
+  vfetch_mini r10.xy01, offset=6, format=32_32_FLOAT
+  vfetch_mini r3.xyzw, offset=8, format=32_32_32_32_FLOAT
+alloc position
+exec
+  serialize mul r4, c0, r1.xxxx
+  mad r4, c1, r1.yyyy, r4
+  mad r4, c2, r1.zzzz, r4
+  mad oPos, c3, r1.wwww, r4
+exec
+  mul r5, c4, r2.xxxx
+  mad r5, c5, r2.yyyy, r5
+  mad r5, c6, r2.zzzz, r5
+  dp3 r6, r5, r5
+  rsqf r6, r6.xxxx
+  mul r5, r5, r6
+exec
+  dp3 r6, r5, c9
+  max r6, r6, c12
+  mad r7, c11, r6.xxxx, c10
+  mul r8, r7, c8
+  mul r9, r8, r3
+alloc interpolators, 2
+exece
+  max o0, r9, r9
+  max o1, r10, r10

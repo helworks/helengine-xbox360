@@ -205,12 +205,5 @@ internal static class Xbox360ShaderArtifactTestSupport {
     static Xbox360ShaderInterface MakeInterface(Xbox360ShaderInterfaceKind kind, int index, int width) =>
         (Xbox360ShaderInterface)InterfaceConstructor.Invoke(new object[] { kind, index, width, "float4", null, null });
 
-    static string FindRoot() {
-        for (DirectoryInfo directory = new(AppContext.BaseDirectory); directory != null; directory = directory.Parent) {
-            if (File.Exists(Path.Combine(directory.FullName, "tests", "shaders", "artifacts", "minimal-v1.x3sp"))) {
-                return directory.FullName;
-            }
-        }
-        throw new DirectoryNotFoundException("Could not locate the repository containing the X3SP golden fixture.");
-    }
+    static string FindRoot() => Xbox360TestPaths.RepositoryRoot();
 }

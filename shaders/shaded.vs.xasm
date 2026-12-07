@@ -1,15 +1,12 @@
 # Shaded vertex shader: clip position = MVP * position, colour = material base
 # colour times one directional light plus ambient, times the vertex colour.
+# RGB output uses hue-preserving C/(1+maxRGB(C)); alpha is unchanged.
 #
 # Inputs:  vf0 = HelVertex stream, 12 dwords per vertex, big-endian floats
 #          (fetch constant endian k8in32): xyz at dword 0, normal at dword 3,
 #          texture coordinates at dword 6 and rgba at dword 8. r0.x = vertex index (hardware convention).
 # Constants: c0..c3  = MVP columns (column-major HelMat4, 16 floats).
-#            c4..c7  = model transform columns, used for the normal. Normals
-#                      take the model transform and not the full MVP because
-#                      lighting is done in world space: a rotating object then
-#                      stays lit from a fixed direction instead of carrying its
-#                      shading around with it.
+#            c4..c7  = bounded inverse-transpose normal matrix supplied by native.
 #            c8      = material base colour RGBA.
 #            c9.xyz  = unit vector from the surface towards the light.
 #            c10     = ambient colour in xyz, 1 in w so alpha survives.
@@ -18,10 +15,8 @@
 #            c12     = zero, for clamping the Lambert term.
 # Outputs: oPos = clip position; o0 = shaded colour.
 #
-# The normal is not renormalized. The model transforms this backend receives
-# are rotations and uniform scales, which leave a unit normal unit up to that
-# scale, and the clamp below absorbs the rest. A non-uniform scale would need
-# the inverse transpose, which is not built for.
+# RSQ_FF renormalizes the transformed normal (zero remains zero), matching
+# the already supported textured_lit path. No authoring/exposure change.
 #
 # There is no mov in the assembler's instruction set, so max r, r is the move,
 # the same way the unlit shaders do it. The ALU work is split across exec
@@ -40,12 +35,23 @@ exec
   mul r5, c4, r2.xxxx
   mad r5, c5, r2.yyyy, r5
   mad r5, c6, r2.zzzz, r5
+  dp3 r6, r5, r5
+  rsqf r6, r6.xxxx
+  mul r5, r5, r6
+exec
   dp3 r6, r5, c9
   max r6, r6, c12
-exec
   mad r7, c11, r6.xxxx, c10
   mul r8, r7, c8
   mul r9, r8, r3
+exec
+  # r8 is dead after r9 above; reuse it to keep Native GPR allocation r0..r9.
+  max r8, r9.xxxx, r9.yyyy
+  max r8, r8, r9.zzzz
+  add r8, r8, c10.wwww
+  rsqf r8, r8.xxxx
+  mul r8, r8, r8
+  mul r9.xyz, r9, r8
 alloc interpolators
 exece
   max o0, r9, r9

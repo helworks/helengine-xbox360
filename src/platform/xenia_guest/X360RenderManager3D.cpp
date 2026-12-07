@@ -15,8 +15,9 @@
  * from the normal carried in the vertex stream, rather than being baked into
  * vertex colours at upload, for the same reason.
  *
- * What is still missing is named where it happens: textures, more than one
- * directional light, and per-submesh materials.
+ * Opaque/unlit textured materials reuse the existing texture shaders and upload
+ * path with scene depth state. More than one directional light and per-submesh
+ * materials remain unsupported.
  */
 #include "X360RenderManager3D.hpp"
 
@@ -42,6 +43,11 @@
 #include "ShaderMaterialAsset.hpp"
 #include "ShaderMaterialAssetBinarySerializer.hpp"
 #include "X360EngineMath.hpp"
+#include "x360_material_shadow_envelope.h"
+#include "x360_planar_shadow.h"
+#include "x360_planar_plan.h"
+#include "x360_planar_submit.h"
+#include "ShadowMapMode.hpp"
 #include "float2.hpp"
 #include "float3.hpp"
 #include "float4.hpp"
@@ -66,13 +72,25 @@ const float kWhite[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 
 namespace helengine::x360 {
 
+struct PlanarDrawRecord {
+    X360RuntimeModel* model;
+    const X360RuntimeMaterial* material;
+    HelMat4 world,mvp;
+    HelDrawParams lighting;
+};
+struct PlanarDrawList {
+    unsigned count=0;
+    bool overflow=false,hasReceiver=false;
+    PlanarDrawRecord records[HEL_PLANAR_MAX_OBJECTS];
+};
+
 /// <summary>Collects the drawables a camera's queue visits and draws each one.</summary>
 class DrawableVisitor final : public ::IRenderVisitor3D {
 public:
     DrawableVisitor(const HelMat4 &viewProjection, uint16_t cameraLayerMask,
-                    const HelDrawParams &lighting, X360RenderManager3D &owner)
+                    const HelDrawParams &lighting, X360RenderManager3D &owner,PlanarDrawList* planar=nullptr)
         : viewProjection_(viewProjection), cameraLayerMask_(cameraLayerMask),
-          lighting_(lighting), owner_(owner) {}
+          lighting_(lighting), owner_(owner),planar_(planar) {}
 
     void Visit(::IDrawable3D *drawable) override {
         if (drawable == nullptr) {
@@ -113,10 +131,29 @@ public:
         // Column-major storage of the backend transpose is the Engine row matrix.
         const int error = material && material->program.view.data
             ? hel_draw_mesh_program(model->mesh(), &material->program, mvp.m, material->pixelConstants)
-            : hel_draw_shaded(model->mesh(), &mvp, &modelMatrix, &params);
+            : material && material->textureHandle() != 0
+                ? (material->lambertLit
+                    ? hel_draw_textured_lit(model->mesh(), &mvp, &modelMatrix, &params, material->textureHandle())
+                    : hel_draw_textured(model->mesh(), &mvp, &modelMatrix, &params, material->textureHandle()))
+                : hel_draw_shaded(model->mesh(), &mvp, &modelMatrix, &params);
         if (error != HEL_OK) {
             owner_.recordDrawError(error);
+            if (material && material->textureHandle() != 0)
+                he_cpp_custom::Fail("Xbox360 opaque textured mesh submission failed");
             return;
+        }
+        if (planar_ && (!material || !material->program.view.data)) {
+            HelPlanarPlane receiverPlane;unsigned receiverFirst=0,receiverCount=0;
+            const bool receives=(!material||material->receivesShadows)&&
+                (!material||!material->textureHandle()||material->lambertLit);
+            if (receives && hel_planar_find_receiver(model->shadowVertices(),model->vertexCount(),model->shadowIndices(),
+                model->indexCount(),&modelMatrix,&receiverPlane,&receiverFirst,&receiverCount))planar_->hasReceiver=true;
+            if (planar_->count>=HEL_PLANAR_MAX_OBJECTS)planar_->overflow=true;
+            else {
+                auto& record=planar_->records[planar_->count++];
+                record.model=model;record.material=material;record.world=modelMatrix;
+                record.mvp=mvp;record.lighting=params;
+            }
         }
         drawn_++;
     }
@@ -141,13 +178,15 @@ private:
     uint16_t cameraLayerMask_;
     const HelDrawParams &lighting_;
     X360RenderManager3D &owner_;
+    PlanarDrawList* planar_;
     uint32_t drawn_ = 0;
     uint32_t skipped_ = 0;
 };
 
 X360RuntimeModel::X360RuntimeModel(HelMesh mesh, uint32_t vertexCount,
-                                   uint32_t indexCount)
-    : mesh_(mesh), vertexCount_(vertexCount), indexCount_(indexCount) {}
+                                   uint32_t indexCount, HelPlanarPoint* vertices, uint16_t* indices)
+    : mesh_(mesh), vertexCount_(vertexCount), indexCount_(indexCount),
+      shadowVertices_(vertices), shadowIndices_(indices) {}
 
 X360RuntimeModel::~X360RuntimeModel() { Dispose(); }
 
@@ -156,6 +195,8 @@ void X360RuntimeModel::Dispose() {
         hel_mesh_release(mesh_);
         mesh_ = 0;
     }
+    delete[] shadowVertices_; shadowVertices_=nullptr;
+    delete[] shadowIndices_; shadowIndices_=nullptr;
     ::RuntimeModel::Dispose();
 }
 
@@ -201,9 +242,8 @@ void X360RuntimeModel::Dispose() {
             vertices[index].ny = 0.0f;
             vertices[index].nz = 1.0f;
         }
-        /* Texture coordinates travel with every vertex now. Scene materials
-           are untextured, so a cooked model's own coordinates are carried
-           when it has them and zero otherwise; nothing samples them yet. */
+        /* Keep authored normalized coordinates for the legacy textured shader.
+           A model without coordinates retains the established zero default. */
         if (hasTexCoords) {
             const ::float2 &uv = (*data->TexCoords)[index];
             vertices[index].u = static_cast<float>(uv.X);
@@ -226,9 +266,15 @@ void X360RuntimeModel::Dispose() {
     HelMesh mesh = 0;
     const int error = hel_mesh_create(vertices, (uint32_t)vertexCount, indices,
                                       (uint32_t)indexCount, &mesh);
-    delete[] indices;
+    HelPlanarPoint* shadowVertices=nullptr;
+    if (error==HEL_OK) {
+        shadowVertices=new HelPlanarPoint[vertexCount];
+        for (int32_t i=0;i<vertexCount;i++)
+            shadowVertices[i]={vertices[i].x,vertices[i].y,vertices[i].z};
+    }
     delete[] vertices;
     if (error != HEL_OK) {
+        delete[] indices;
         hel_log_u32("HEL render3d: mesh upload failed with", (uint32_t)error);
         return nullptr;
     }
@@ -240,7 +286,7 @@ void X360RuntimeModel::Dispose() {
     hel_log_u32("HEL render3d: model built, vertices", (uint32_t)vertexCount);
     hel_log_u32("HEL render3d: model built, indices", (uint32_t)indexCount);
     X360RuntimeModel *runtimeModel = new X360RuntimeModel(
-        mesh, (uint32_t)vertexCount, (uint32_t)indexCount);
+        mesh, (uint32_t)vertexCount, (uint32_t)indexCount,shadowVertices,indices);
     runtimeModel->SetRawModelAsset(data);
     runtimeModel->SetBounds(data->BoundsMin, data->BoundsMax);
     return runtimeModel;
@@ -281,12 +327,18 @@ void X360RuntimeModel::Dispose() {
 #if defined(HELENGINE_RUNTIME_MATERIAL_RESOLUTION_COOKED_PLATFORM_OWNED)
 ::RuntimeMaterial *
 X360RenderManager3D::BuildMaterialFromCooked(::PlatformMaterialAsset *materialAsset) {
+    if (materialAsset && !materialAsset->TextureRelativePath.empty())
+        he_cpp_custom::Fail("Xbox360 textured materials require the cooked path and content source overload");
+    return buildPlatformMaterial(materialAsset);
+}
+
+X360RuntimeMaterial *X360RenderManager3D::buildPlatformMaterial(::PlatformMaterialAsset *materialAsset) {
     X360RuntimeMaterial *material = new X360RuntimeMaterial();
-    /* Unlit is not a preference here, it is what the backend does: the pixel
-       shader has no lighting. The cooker rejects any other lighting mode, so a
-       cooked material always agrees with this. */
+    /* The shared enum has only Unlit and MetalRoughPbr. Native Lambert is a
+       separate bounded flag and must not advertise a metallic-roughness BRDF. */
     material->set_LightingModel(::RuntimeMaterialLightingModel::Unlit);
     if (materialAsset) {
+        material->lambertLit = materialAsset->Lit;
         material->baseColor = ((uint32_t)materialAsset->BaseColorR << 24) |
                               ((uint32_t)materialAsset->BaseColorG << 16) |
                               ((uint32_t)materialAsset->BaseColorB << 8) |
@@ -312,10 +364,28 @@ X360RenderManager3D::BuildMaterialFromCooked(::PlatformMaterialAsset *materialAs
         hel_log(cookedAssetPath.c_str());
         return BuildMaterialFromCooked((::PlatformMaterialAsset *)nullptr);
     }
+    // The outer owned format adds only validated shadow flags. The inner
+    // HELE material still uses the official SDK reader and numeric policy.
+    uint8_t envelopeHeader[12] = {};
+    const size_t materialLength = stream->Length();
+    if (materialLength < 12 || materialLength > 1048588u)
+        he_cpp_custom::Fail("Xbox360 material length outside bounded contract");
+    for (unsigned i=0;i<12;i++) {
+        const int byte=stream->ReadByte();
+        if (byte<0) he_cpp_custom::Fail("Xbox360 material envelope truncated");
+        envelopeHeader[i]=static_cast<uint8_t>(byte);
+    }
+    uint8_t shadowFlags=3; uint32_t innerLength=0;
+    const int wrapped=hel_x360_material_envelope(envelopeHeader,static_cast<uint32_t>(materialLength),&shadowFlags,&innerLength);
+    if (wrapped<0) he_cpp_custom::Fail("Xbox360 X3PM material envelope invalid");
+    stream->SetPosition(wrapped?12:0);
     auto *header = ::EngineBinaryHeaderSerializer::Read(stream);
     if (header->FormatId == ::ShaderMaterialAssetBinarySerializer::FormatId) {
+        if (wrapped) he_cpp_custom::Fail("Xbox360 X3PM requires PlatformMaterialAsset, not a shader material");
         auto *asset = ::ShaderMaterialAssetBinarySerializer::Deserialize(stream, header);
         auto *material = X360RuntimeMaterial::FromShaderAsset(asset);
+        material->castsShadows=false;
+        material->receivesShadows=false;
         asset->Dispose();
         delete asset;
         stream->Dispose();
@@ -324,7 +394,7 @@ X360RenderManager3D::BuildMaterialFromCooked(::PlatformMaterialAsset *materialAs
         return material;
     }
     delete header;
-    stream->SetPosition(0);
+    stream->SetPosition(wrapped?12:0);
     /* The payload is whatever the cooker serialized. A different asset type
        here means the build staged the wrong file, which is worth saying rather
        than reading as a default-coloured material. */
@@ -334,12 +404,35 @@ X360RenderManager3D::BuildMaterialFromCooked(::PlatformMaterialAsset *materialAs
         hel_log("HEL render3d: cooked material did not deserialize");
         hel_log(cookedAssetPath.c_str());
     }
-    auto *material = BuildMaterialFromCooked(asset);
+    if (wrapped && (!asset || stream->Position()!=materialLength))
+        he_cpp_custom::Fail("Xbox360 X3PM inner material type/length/trailing bytes invalid");
+    auto *material = buildPlatformMaterial(asset);
+    material->castsShadows=(shadowFlags&1u)!=0;
+    material->receivesShadows=(shadowFlags&2u)!=0;
+    const HeCppString texturePath = asset ? asset->TextureRelativePath : HeCppString();
     // PlatformMaterialAsset has a destructor, but no Dispose in the generated ABI.
     delete asset;
     stream->Dispose();
     delete stream;
+    if (!texturePath.empty()) attachCookedTexture(material, texturePath, cookedAssetPath, contentStreamSource);
     return material;
+}
+
+void X360RenderManager3D::attachCookedTexture(X360RuntimeMaterial *material,
+    const HeCppString &texturePath, const HeCppString &materialPath, ::IContentStreamSource *source) {
+    ::Core *core = get_OwnerCore();
+    ::RenderManager2D *render2d = core ? core->get_RenderManager2D() : nullptr;
+    ::RuntimeTexture *texture = render2d ? render2d->BuildTextureFromCooked(texturePath, source) : nullptr;
+    auto *uploaded = dynamic_cast<X360RuntimeTexture *>(texture);
+    if (!uploaded || !material->AdoptDiffuseTexture(texture, uploaded->handle)) {
+        if (texture) { texture->Dispose(); delete texture; }
+        material->Dispose();
+        delete material;
+        hel_log("HEL render3d: cooked diffuse texture upload failed");
+        hel_log(materialPath.c_str());
+        hel_log(texturePath.c_str());
+        he_cpp_custom::Fail("Xbox360 opaque material requires a valid uploaded diffuse texture");
+    }
 }
 #endif
 
@@ -438,7 +531,8 @@ HelDrawParams X360RenderManager3D::resolveLighting(::ObjectManager *objectManage
         directionalLights != nullptr ? directionalLights->get_Count() : 0;
     for (int32_t index = 0; index < directionalCount; ++index) {
         ::DirectionalLightComponent *light = directionalLights->get_Item(index);
-        if (light == nullptr || light->get_Parent() == nullptr) {
+        if (light == nullptr || light->get_Parent() == nullptr ||
+            !light->get_Parent()->get_IsHierarchyEnabled() || !isfinite(light->get_Intensity()) || light->get_Intensity()<=0) {
             continue;
         }
         /* The engine derives a directional light's world direction from its
@@ -464,6 +558,81 @@ HelDrawParams X360RenderManager3D::resolveLighting(::ObjectManager *objectManage
                     (uint32_t)directionalCount);
     }
     return params;
+}
+
+/* Uses exactly the first active directional light selected by the Lambert
+   pass. An explicit shadow-disabled key does not promote a second fill light. */
+static ::DirectionalLightComponent* planarDirectional(::ObjectManager* objects) {
+    if (!objects) return nullptr;
+    auto* lights=objects->get_DirectionalLights();
+    if (!lights) return nullptr;
+    for (int32_t i=0;i<lights->get_Count();i++) {
+        auto* light=lights->get_Item(i);
+        if (!light || !light->get_Parent() || !light->get_Parent()->get_IsHierarchyEnabled() ||
+            !isfinite(light->get_Intensity()) || light->get_Intensity()<=0) continue;
+        if (!hel_planar_light_active(true,light->get_ShadowsEnabled(),
+            light->get_ShadowMapMode()==::ShadowMapMode::Disabled,light->get_Intensity(),
+            light->get_ShadowStrength(),light->get_ShadowDistance())) return nullptr;
+        return light;
+    }
+    return nullptr;
+}
+
+static int drawPlanarShadows(const PlanarDrawList& list,::DirectionalLightComponent* light,
+    ::Entity* cameraEntity,const HelMat4& viewProjection) {
+    if (!light || !list.count) return HEL_OK;
+    // Large nonplanar-only scenes need no planar pass and keep rendering.
+    // A supported receiver with an incomplete caster list must fail explicitly.
+    if (list.overflow)return list.hasReceiver?HEL_ERR_MESH_LIMIT:HEL_OK;
+    const auto direction=::LightDirectionUtility::GetLightDirection(light);
+    float travel[3]={static_cast<float>(direction.X),static_cast<float>(direction.Y),static_cast<float>(direction.Z)};
+    const auto position=cameraEntity->get_Position();
+    const auto forward=::float4::RotateVector(::float3(0.f,0.f,-1.f),cameraEntity->get_Orientation());
+    float f[3]={static_cast<float>(forward.X),static_cast<float>(forward.Y),static_cast<float>(forward.Z)};
+    float length=sqrtf(f[0]*f[0]+f[1]*f[1]+f[2]*f[2]);
+    if (!isfinite(length)||length<1e-6f)return HEL_ERR_MESH_INVALID;
+    for(unsigned i=0;i<3;i++)f[i]/=length;
+    /* This console's bounded profile uses authored ShadowDistance as camera
+       view-depth cutoff, not spherical per-pixel distance. */
+    HelPlanarPlane farPlane={{-f[0],-f[1],-f[2]},
+        f[0]*static_cast<float>(position.X)+f[1]*static_cast<float>(position.Y)+
+        f[2]*static_cast<float>(position.Z)+light->get_ShadowDistance()};
+    HelPlanarObject objects[HEL_PLANAR_MAX_OBJECTS]={};
+    HelPlanarSubmitDraw draws[HEL_PLANAR_MAX_OBJECTS]={};
+    for(unsigned i=0;i<list.count;i++){
+        const auto& record=list.records[i];const auto* material=record.material;
+        const bool casts=!material||material->castsShadows;
+        const bool receives=(!material||material->receivesShadows)&&
+            (!material||!material->textureHandle()||material->lambertLit);
+        objects[i]={record.model->shadowVertices(),record.model->vertexCount(),record.model->shadowIndices(),
+            record.model->indexCount(),record.world,casts,receives};
+        draws[i]={record.model->mesh(),record.mvp,record.world,record.lighting,material?material->textureHandle():0};
+    }
+    HelPlanarPlan plan;
+    if (hel_planar_build_plan(objects,list.count,travel,&farPlane,&plan))return HEL_ERR_MESH_LIMIT;
+    float strength=light->get_ShadowStrength();if(strength>1.f)strength=1.f;
+    const uint32_t available=hel_ring_available();
+    const int error=hel_planar_submit(&plan,objects,draws,&viewProjection,&farPlane,strength);
+    unsigned casters=0,triangles=0;bool seen[HEL_PLANAR_MAX_OBJECTS]={};
+    for(unsigned r=0;r<plan.count;r++)for(unsigned c=0;c<list.count;c++){
+        const auto kind=plan.receivers[r].kind[c];
+        if(kind&&!seen[c]){seen[c]=true;casters++;}
+        if(kind==1)triangles+=objects[c].index_count/3;
+        if(kind==2)triangles+=plan.receivers[r].clipped[c]/3;
+    }
+    static unsigned lastReceivers=~0u,lastCasters=~0u,lastPasses=~0u;
+    if (!error&&(lastReceivers!=plan.count||lastCasters!=casters||lastPasses!=plan.draws)){
+        lastReceivers=plan.count;lastCasters=casters;lastPasses=plan.draws;
+        hel_log_u32("HEL planar shadows: receivers",plan.count);
+        hel_log_u32("HEL planar shadows: unique casters",casters);
+        hel_log_u32("HEL planar shadows: projected triangles",triangles);
+        hel_log_u32("HEL planar shadows: extra passes",plan.draws);
+        hel_log_u32("HEL planar shadows: clipped vertices",plan.clipped_vertices);
+        hel_log_u32("HEL planar shadows: arena requested bytes",plan.clipped_vertices?plan.clipped_vertices*50u+plan.draws*4u:0u);
+        hel_log_u32("HEL planar shadows: ring budget words",plan.draws?plan.draws*256u+1024u:0u);
+        hel_log_u32("HEL planar shadows: ring available words",available);
+    }
+    return error;
 }
 
 /* One camera's 3D content. Returns without drawing when the camera cannot
@@ -503,9 +672,16 @@ void X360RenderManager3D::drawCamera3D(::ICamera *camera,
     if (queue == nullptr) {
         return;
     }
+    auto* core=get_OwnerCore();
+    auto* shadowLight=planarDirectional(core?core->get_ObjectManager():nullptr);
+    PlanarDrawList shadowDraws;
     DrawableVisitor visitor(viewProjection, camera->get_LayerMask(), lighting,
-                            *this);
+                            *this,shadowLight?&shadowDraws:nullptr);
     queue->VisitOrdered(&visitor);
+    if (shadowLight) {
+        const int shadowError=drawPlanarShadows(shadowDraws,shadowLight,cameraEntity,viewProjection);
+        if (shadowError) {recordDrawError(shadowError);he_cpp_custom::Fail("Xbox360 planar shadow frame rejected before presentation");}
+    }
     lastDrawnCount_ += visitor.drawn();
     lastSkippedCount_ += visitor.skipped();
 }

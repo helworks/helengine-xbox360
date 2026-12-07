@@ -14,6 +14,8 @@
 #include "../../engine/frame.h"
 #include "xenia_guest.h"
 #include "xenos_regs.h"
+#include "x360_lambert_normal.h"
+#include "x360_planar_draw.h"
 
 /* Scene models each take a slot, so the limit is a scene budget rather than
    a demo one. Each slot costs one 64 KiB physical allocation. */
@@ -55,15 +57,16 @@ static int g_ui_scissor_active;
  * hel_frame_present blocks until the fence retires, so the GPU has finished
  * reading a frame's geometry before the next frame overwrites it. If frames
  * are ever allowed to overlap, this needs one arena per frame in flight. */
-/* The texture the next interface draw samples, or zero for none. It is set
-   immediately before the draw and cleared by it, rather than being a mode the
-   caller has to remember to turn off. */
-static HelTexture g_pending_texture;
 static int g_reported_ui_draw;
 static HelPhysBlock g_ui_arena;
 static uint32_t g_ui_used;
 static uint32_t g_ui_peak;
 static int g_ui_reported_overflow;
+#define HEL_SHADOW_ARENA_BYTES 0x200000u
+static HelPhysBlock g_shadow_arena;
+static uint32_t g_shadow_used;
+static uint32_t g_shadow_peak;
+static int g_shadow_reported_overflow;
 
 static uint32_t float_bits(float value) {
     union { float f; uint32_t u; } cast;
@@ -78,7 +81,7 @@ int hel_ui_arena_init(void) {
     return hel_phys_alloc("ui", HEL_UI_ARENA_BYTES, &g_ui_arena);
 }
 
-void hel_ui_frame_reset(void) { g_ui_used = 0; g_ui_scissor_active = 0; }
+void hel_ui_frame_reset(void) { g_ui_used = 0; g_shadow_used = 0; g_ui_scissor_active = 0; }
 
 /// Validates screen bounds before publishing the clip used by native rounded rectangles.
 int hel_ui_set_scissor(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
@@ -95,15 +98,16 @@ uint32_t hel_ui_peak_bytes(void) { return g_ui_peak; }
 
 /* Copies one batch into the arena and describes it the way a mesh slot does,
    so the shared draw path does not care where geometry came from. */
-static int ui_arena_write(const HelVertex *vertices, uint32_t vertex_count,
+static int arena_write(const HelVertex *vertices, uint32_t vertex_count,
                           const uint16_t *indices, uint32_t index_count,
-                          HelMeshSlot *out_slot) {
+                          HelMeshSlot *out_slot, HelPhysBlock *arena, uint32_t *used, uint32_t *peak,
+                          uint32_t capacity, int *reported_overflow) {
     if (!vertices || !indices || !out_slot || vertex_count == 0 ||
         index_count == 0 || vertex_count > HEL_MAX_VERTICES ||
         index_count > HEL_MAX_INDICES) {
         return HEL_ERR_MESH_INVALID;
     }
-    if (g_ui_arena.virt == 0) {
+    if (arena->virt == 0) {
         return HEL_ERR_VIDEO_NOT_READY;
     }
     for (uint32_t i = 0; i < index_count; ++i) {
@@ -115,18 +119,18 @@ static int ui_arena_write(const HelVertex *vertices, uint32_t vertex_count,
     /* The fetch constant addresses vertices from the block base, so each batch
        starts on a four-byte boundary and its indices after them. */
     const uint32_t vertex_bytes = vertex_count * HEL_VERTEX_DWORDS * 4u;
-    const uint32_t index_offset = (g_ui_used + vertex_bytes + 3u) & ~3u;
+    const uint32_t index_offset = ((*used) + vertex_bytes + 3u) & ~3u;
     const uint32_t end = index_offset + index_count * 2u;
-    if (end > HEL_UI_ARENA_BYTES) {
-        if (!g_ui_reported_overflow) {
-            g_ui_reported_overflow = 1;
-            hel_log_u32("HEL ui: arena full, batch dropped at byte", g_ui_used);
+    if (end > capacity) {
+        if (!(*reported_overflow)) {
+            (*reported_overflow) = 1;
+            hel_log_u32("HEL dynamic geometry: fixed arena exhausted at byte", (*used));
         }
         return HEL_ERR_MESH_LIMIT;
     }
 
     volatile uint32_t *dst =
-        (volatile uint32_t *)(uintptr_t)(g_ui_arena.virt + g_ui_used);
+        (volatile uint32_t *)(uintptr_t)(arena->virt + (*used));
     for (uint32_t v = 0; v < vertex_count; ++v) {
         const HelVertex *src = &vertices[v];
         dst[v * HEL_VERTEX_DWORDS + 0u] = float_bits(src->x);
@@ -143,22 +147,28 @@ static int ui_arena_write(const HelVertex *vertices, uint32_t vertex_count,
         dst[v * HEL_VERTEX_DWORDS + 11u] = float_bits(src->a);
     }
     volatile uint16_t *idx =
-        (volatile uint16_t *)(uintptr_t)(g_ui_arena.virt + index_offset);
+        (volatile uint16_t *)(uintptr_t)(arena->virt + index_offset);
     for (uint32_t i = 0; i < index_count; ++i) {
         idx[i] = indices[i];
     }
 
-    out_slot->block.virt = g_ui_arena.virt + g_ui_used;
-    out_slot->block.phys = g_ui_arena.phys + g_ui_used;
-    out_slot->block.size = end - g_ui_used;
+    out_slot->block.virt = arena->virt + (*used);
+    out_slot->block.phys = arena->phys + (*used);
+    out_slot->block.size = end - (*used);
     out_slot->vertex_count = vertex_count;
     out_slot->index_count = index_count;
-    out_slot->index_offset = index_offset - g_ui_used;
-    g_ui_used = (end + 3u) & ~3u;
-    if (g_ui_used > g_ui_peak) {
-        g_ui_peak = g_ui_used;
+    out_slot->index_offset = index_offset - (*used);
+    (*used) = (end + 3u) & ~3u;
+    if ((*used) > (*peak)) {
+        (*peak) = (*used);
     }
     return HEL_OK;
+}
+
+static int ui_arena_write(const HelVertex *vertices,uint32_t vertex_count,
+ const uint16_t *indices,uint32_t index_count,HelMeshSlot *out_slot) {
+ return arena_write(vertices,vertex_count,indices,index_count,out_slot,&g_ui_arena,
+   &g_ui_used,&g_ui_peak,HEL_UI_ARENA_BYTES,&g_ui_reported_overflow);
 }
 
 int hel_mesh_create(const HelVertex *vertices, uint32_t vertex_count,
@@ -234,15 +244,20 @@ int hel_mesh_create(const HelVertex *vertices, uint32_t vertex_count,
     return HEL_OK;
 }
 
+static int draw_with_lighting(const HelMeshSlot *slot, const HelMat4 *mvp,
+    const HelMat4 *model, const HelDrawParams *params, int depth_tested,
+    int blended, HelTexture texture, const HelBatchDraw *batch, int textured_lit, uint32_t planar_pass);
+
 static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
                 const HelMat4 *model, const HelDrawParams *params,
-                int depth_tested, int blended, const HelBatchDraw *batch);
+                int depth_tested, int blended, HelTexture texture,
+                const HelBatchDraw *batch);
 
 int hel_draw_unlit(HelMesh mesh, const HelMat4 *mvp) {
     if (mesh == 0 || mesh > g_mesh_count || !g_meshes[mesh - 1u].block.virt || g_meshes[mesh - 1u].retired) {
         return HEL_ERR_MESH_INVALID;
     }
-    return draw(&g_meshes[mesh - 1u], mvp, 0, 0, 1, 0, 0);
+    return draw(&g_meshes[mesh - 1u], mvp, 0, 0, 1, 0, 0, 0);
 }
 
 int hel_draw_shaded(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
@@ -250,7 +265,71 @@ int hel_draw_shaded(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
     if (mesh == 0 || mesh > g_mesh_count || !g_meshes[mesh - 1u].block.virt || g_meshes[mesh - 1u].retired || !model || !params) {
         return HEL_ERR_MESH_INVALID;
     }
-    return draw(&g_meshes[mesh - 1u], mvp, model, params, 1, 0, 0);
+    HelMat4 normal;
+    if (!mvp || !hel_lambert_normal_matrix(model, &normal)) return HEL_ERR_MESH_INVALID;
+    return draw_with_lighting(&g_meshes[mesh - 1u],mvp,&normal,params,1,0,0,0,0,0);
+}
+
+int hel_draw_textured_lit(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
+    const HelDrawParams *params, HelTexture texture) {
+    HelMat4 normal;
+    if (mesh==0 || mesh>g_mesh_count || !g_meshes[mesh-1u].block.virt ||
+        g_meshes[mesh-1u].retired || !mvp || !params || !hel_texture_is_live(texture) ||
+        !hel_lambert_normal_matrix(model, &normal)) return HEL_ERR_MESH_INVALID;
+    return draw_with_lighting(&g_meshes[mesh-1u],mvp,&normal,params,1,0,texture,0,1,0);
+}
+
+int hel_draw_textured(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
+                      const HelDrawParams *params, HelTexture texture) {
+    if (mesh == 0 || mesh > g_mesh_count || !g_meshes[mesh - 1u].block.virt ||
+        g_meshes[mesh - 1u].retired || !mvp || !model || !params || !hel_texture_is_live(texture)) {
+        return HEL_ERR_MESH_INVALID;
+    }
+    /* The textured pair consumes c8 but not lighting. Passing the complete
+       existing constant bank preserves c8 without changing the shader ABI. */
+    return draw(&g_meshes[mesh - 1u], mvp, model, params, 1, 0, texture, 0);
+}
+
+int hel_draw_planar_shadow(HelMesh mesh, const HelMat4 *mvp, const HelMat4 *model,
+    const HelDrawParams *params, uint32_t texture, uint32_t pass) {
+    if(mesh==0||mesh>g_mesh_count)return HEL_ERR_MESH_INVALID;
+    return hel_draw_planar_shadow_range(mesh,mvp,model,params,texture,pass,0,g_meshes[mesh-1u].index_count);
+}
+int hel_draw_planar_shadow_range(HelMesh mesh,const HelMat4 *mvp,const HelMat4 *model,
+    const HelDrawParams *params,uint32_t texture,uint32_t pass,uint32_t first_index,uint32_t index_count) {
+    if (pass<HEL_PLANAR_RECEIVER_MASK || pass>HEL_PLANAR_RECEIVER_CLEAR ||
+        mesh==0 || mesh>g_mesh_count || !g_meshes[mesh-1u].block.virt ||
+        g_meshes[mesh-1u].retired || !mvp) return HEL_ERR_MESH_INVALID;
+    const HelMeshSlot* source=&g_meshes[mesh-1u];
+    if(first_index%3||index_count==0||index_count%3||first_index>source->index_count||index_count>source->index_count-first_index||
+        ((source->index_offset+first_index*2u)&3u))return HEL_ERR_MESH_INVALID;
+    HelMeshSlot selected=*source;selected.index_offset+=first_index*2u;selected.index_count=index_count;
+    for (unsigned i=0;i<16;i++) if (!__builtin_isfinite(mvp->m[i])) return HEL_ERR_MESH_INVALID;
+    const int shade=pass==HEL_PLANAR_RECEIVER_SHADE;
+    HelMat4 normal;
+    if (shade && (!params || !hel_lambert_normal_matrix(model,&normal) ||
+        (texture && !hel_texture_is_live(texture)))) return HEL_ERR_MESH_INVALID;
+    if (hel_ring_available()<256u) return HEL_ERR_RING_FULL;
+    return draw_with_lighting(&selected,mvp,shade?&normal:0,
+        shade?params:0,1,0,shade?texture:0,0,shade&&texture,pass);
+}
+
+int hel_planar_shadow_prepare(uint32_t required_bytes) {
+    if (required_bytes>HEL_SHADOW_ARENA_BYTES-g_shadow_used) return HEL_ERR_MESH_LIMIT;
+    if (!required_bytes || g_shadow_arena.virt) return HEL_OK;
+    return hel_phys_alloc("planar-shadow-clipping",HEL_SHADOW_ARENA_BYTES,&g_shadow_arena);
+}
+int hel_draw_planar_shadow_triangles(const HelVertex *vertices,uint32_t count,const HelMat4 *mvp) {
+    if (!vertices || !mvp || count==0 || count>4095 || count%3) return HEL_ERR_MESH_INVALID;
+    for(unsigned i=0;i<16;i++)if(!__builtin_isfinite(mvp->m[i]))return HEL_ERR_MESH_INVALID;
+    for(unsigned i=0;i<count;i++)if(!__builtin_isfinite(vertices[i].x)||!__builtin_isfinite(vertices[i].y)||!__builtin_isfinite(vertices[i].z))return HEL_ERR_MESH_INVALID;
+    if(hel_ring_available()<256u)return HEL_ERR_RING_FULL;
+    uint16_t indices[4095];for(unsigned i=0;i<count;i++)indices[i]=(uint16_t)i;
+    HelMeshSlot slot={0};
+    int error=arena_write(vertices,count,indices,count,&slot,&g_shadow_arena,&g_shadow_used,
+        &g_shadow_peak,HEL_SHADOW_ARENA_BYTES,&g_shadow_reported_overflow);
+    if (error) return error;
+    return draw_with_lighting(&slot,mvp,0,0,1,0,0,0,0,HEL_PLANAR_CASTER_MASK);
 }
 
 int hel_draw_ui(const HelVertex *vertices, uint32_t vertex_count,
@@ -270,7 +349,6 @@ int hel_draw_ui_textured(const HelVertex *vertices, uint32_t vertex_count,
     if (err) {
         return err;
     }
-    g_pending_texture = texture;
     /* Interface geometry is submitted in the order the queues hand it over and
        composes over the scene, so it neither tests nor writes depth. Testing
        it against a scene that was already resolved would hide the interface
@@ -278,7 +356,7 @@ int hel_draw_ui_textured(const HelVertex *vertices, uint32_t vertex_count,
     /* Blended, because an interface is authored with translucency and a
        panel drawn opaque hides the scene behind it. Batches are submitted in
        queue order and do not write depth, so they compose in that order. */
-    return draw(&slot, transform, transform, params, 0, 1, 0);
+    return draw(&slot, transform, transform, params, 0, 1, texture, 0);
 }
 
 static void batch_ring_word(void *context, uint32_t word) {
@@ -299,8 +377,7 @@ int hel_draw_mesh_program(HelMesh mesh, const HelShaderProgram *program,
     context.viewport[2] = context.scissor[2] = hel_video_width();
     context.viewport[3] = context.scissor[3] = hel_video_height();
     HelMat4 unused = {{0}};
-    g_pending_texture = 0;
-    return draw(&g_meshes[mesh - 1u], &unused, 0, 0, 1, 0, &context);
+    return draw(&g_meshes[mesh - 1u], &unused, 0, 0, 1, 0, 0, &context);
 }
 
 int hel_draw_batch(const void *vertices, uint32_t vertex_count,
@@ -343,8 +420,7 @@ int hel_draw_batch(const void *vertices, uint32_t vertex_count,
     g_ui_used = end;
     if (end > g_ui_peak) g_ui_peak = end;
     HelMat4 unused = {{0}};
-    g_pending_texture = texture;
-    return draw(&slot, &unused, 0, 0, 0, 1, batch);
+    return draw(&slot, &unused, 0, 0, 0, 1, texture, batch);
 }
 
 /* One draw path for every shader and both geometry sources. The differences
@@ -353,7 +429,15 @@ int hel_draw_batch(const void *vertices, uint32_t vertex_count,
    and let the copies drift. */
 static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
                 const HelMat4 *model, const HelDrawParams *params,
-                int depth_tested, int blended, const HelBatchDraw *batch) {
+                int depth_tested, int blended, HelTexture texture,
+                const HelBatchDraw *batch) {
+    return draw_with_lighting(slot,mvp,model,params,depth_tested,blended,texture,batch,0,0);
+}
+
+static int draw_with_lighting(const HelMeshSlot *slot, const HelMat4 *mvp,
+                const HelMat4 *model, const HelDrawParams *params,
+                int depth_tested, int blended, HelTexture texture,
+                const HelBatchDraw *batch, int textured_lit, uint32_t planar_pass) {
 #if defined(HEL_SHADER_GPU_PROBE) && HEL_SHADER_GPU_PROBE
     const int gpu_probe = hel_shader_gpu_probe_is_active();
 #endif
@@ -389,8 +473,6 @@ static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
         hel_shaders_frame_reset();
     }
 
-    const HelTexture texture = g_pending_texture;
-    g_pending_texture = 0;
     if (texture != 0 && !g_reported_ui_draw) {
         g_reported_ui_draw = 1;
         hel_log_u32("HEL draw: first textured draw, handle", texture);
@@ -414,7 +496,7 @@ static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
     } else
 #endif
     {
-        if (!batch) hel_shaders_emit_kind(texture != 0   ? HEL_SHADER_TEXTURED
+        if (!batch) hel_shaders_emit_kind(texture != 0   ? (textured_lit ? HEL_SHADER_TEXTURED_LIT : HEL_SHADER_TEXTURED)
                               : shaded       ? HEL_SHADER_SHADED
                                              : HEL_SHADER_UNLIT);
     }
@@ -438,17 +520,30 @@ static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
        a negative scale or a rotation past 180 degrees flips their winding, so
        they are not culled. Scene geometry keeps back-face culling. */
     hel_ring_reg(XE_GPU_REG_PA_SU_SC_MODE_CNTL,
-                 depth_tested ? HEL_CULL_MODE : 0u);
+                 planar_pass==HEL_PLANAR_CASTER_MASK ? 0u : depth_tested ? HEL_CULL_MODE : 0u);
     hel_ring_reg(XE_GPU_REG_PA_SC_AA_CONFIG, 0u);
     hel_ring_reg(XE_GPU_REG_PA_SC_AA_MASK, 0xFFFFu);
     /* Depth test less and depth writes on for the scene; both off for
        interface geometry. No stencil, no alpha test, no blend either way. */
-    hel_ring_reg(XE_GPU_REG_RB_DEPTHCONTROL,
-                 depth_tested ? ((1u << 1) | (1u << 2) | (1u << 4)) : 0u);
+    /* Xenia primary registers.h RB_DEPTHCONTROL + xenos.h CompareFunction/StencilOp.
+       z Equal=2; stencil Always=7/Equal=2; Replace=2/IncrementClamp=3/Zero=1. */
+    uint32_t depth_control=depth_tested ? ((1u<<1)|(1u<<2)|(1u<<4)) : 0u;
+    if (planar_pass) {
+        const int caster=planar_pass==HEL_PLANAR_CASTER_MASK;
+        const uint32_t compare=(planar_pass==HEL_PLANAR_RECEIVER_MASK || planar_pass==HEL_PLANAR_RECEIVER_CLEAR)?7u:2u;
+        const uint32_t operation=planar_pass==HEL_PLANAR_RECEIVER_MASK?2u:
+            caster?3u:planar_pass==HEL_PLANAR_RECEIVER_CLEAR?1u:0u;
+        depth_control=1u | (caster?0u:((1u<<1)|(2u<<4))) | (compare<<8) | (operation<<14);
+        const uint32_t reference=planar_pass==HEL_PLANAR_RECEIVER_SHADE?2u:1u;
+        const uint32_t mask=reference | (255u<<8) | (255u<<16);
+        hel_ring_reg(XE_GPU_REG_RB_STENCILREFMASK,mask);
+        hel_ring_reg(XE_GPU_REG_RB_STENCILREFMASK_BF,mask);
+    }
+    hel_ring_reg(XE_GPU_REG_RB_DEPTHCONTROL,depth_control);
     hel_ring_reg(XE_GPU_REG_RB_COLORCONTROL, 0u);
     hel_ring_reg(XE_GPU_REG_RB_BLENDCONTROL0,
                  blended ? XE_BLEND_ALPHA_OVER : XE_BLEND_OPAQUE);
-    hel_ring_reg(XE_GPU_REG_RB_COLOR_MASK, 0xFu);
+    hel_ring_reg(XE_GPU_REG_RB_COLOR_MASK, planar_pass && planar_pass!=HEL_PLANAR_RECEIVER_SHADE ? 0u : 0xFu);
     hel_ring_reg(XE_GPU_REG_RB_MODECONTROL, XE_EDRAM_MODE_COLOR_DEPTH);
     const uint32_t* scissor = batch ? batch->scissor :
         (!depth_tested && g_ui_scissor_active ? g_ui_scissor : 0);
@@ -528,6 +623,13 @@ static int draw(const HelMeshSlot *slot, const HelMat4 *mvp,
         hel_log_u32("HEL draw: vertices", slot->vertex_count);
     }
     g_draw_count++;
+    if (planar_pass) {
+        hel_ring_reg(XE_GPU_REG_RB_DEPTHCONTROL,(1u<<1)|(1u<<2)|(1u<<4));
+        hel_ring_reg(XE_GPU_REG_RB_STENCILREFMASK,0u);
+        hel_ring_reg(XE_GPU_REG_RB_STENCILREFMASK_BF,0u);
+        hel_ring_reg(XE_GPU_REG_RB_COLOR_MASK,15u);
+        hel_ring_reg(XE_GPU_REG_PA_SU_SC_MODE_CNTL,HEL_CULL_MODE);
+    }
     return hel_ring_overflowed() ? HEL_ERR_RING_FULL : HEL_OK;
 }
 

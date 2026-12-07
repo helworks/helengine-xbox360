@@ -84,6 +84,9 @@ public:
     /// <summary>Reports the first frame's counters. Called once after the cameras.</summary>
     void endFrame();
 
+    /// Replays the final engine badge after all scene cameras in full-backbuffer pixels.
+    void DrawDebugBuildIndicator();
+
     void Visit(::IDrawable2D *drawable) override;
 
     void DrawRoundedRect(::IRoundedRectDrawable2D *shape) override;

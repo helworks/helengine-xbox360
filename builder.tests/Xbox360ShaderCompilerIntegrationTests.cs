@@ -219,14 +219,7 @@ public sealed class Xbox360ShaderCompilerIntegrationTests {
                 optimize ?? request.Options.Optimize,
                 treatWarningsAsErrors ?? request.Options.TreatWarningsAsErrors));
 
-    static string FindRepositoryRoot() {
-        for (DirectoryInfo directory = new(AppContext.BaseDirectory); directory != null; directory = directory.Parent) {
-            if (File.Exists(Path.Combine(directory.FullName, "tests", "shaders", "fixtures", "transform_vs.hlsl"))) {
-                return directory.FullName;
-            }
-        }
-        throw new DirectoryNotFoundException("Could not locate the checkout containing tests/shaders/fixtures.");
-    }
+    static string FindRepositoryRoot() => Xbox360TestPaths.RepositoryRoot();
 
     static string Sha256(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 

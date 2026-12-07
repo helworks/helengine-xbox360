@@ -68,13 +68,15 @@ public static class Xbox360PlatformDefinitionFactory {
 
         PlatformMaterialSchemaDefinition materialSchema = new(
             Xbox360MaterialSchemaIds.OpaqueSchemaId,
-            "Xbox 360 Opaque Unlit",
+            "Xbox 360 Opaque (Unlit or Lambert)",
             [Xbox360MaterialSchemaIds.RendererFamilyId],
             [
                 new(Xbox360MaterialSchemaIds.BaseColorFieldId, "Base Color", PlatformMaterialFieldKind.Color, "#FFFFFFFF", true, []),
                 new(Xbox360MaterialSchemaIds.TextureRelativePathFieldId, "Texture", PlatformMaterialFieldKind.Text, string.Empty, false, []),
                 new(Xbox360MaterialSchemaIds.LightingModeFieldId, "Lighting", PlatformMaterialFieldKind.Choice, Xbox360MaterialSchemaIds.UnlitLightingMode, true,
-                    [Xbox360MaterialSchemaIds.UnlitLightingMode]),
+                    [Xbox360MaterialSchemaIds.UnlitLightingMode, Xbox360MaterialSchemaIds.LitLightingMode]),
+                new(Xbox360MaterialSchemaIds.CastsShadowsFieldId, "Casts Shadows", PlatformMaterialFieldKind.Boolean, "true", true, []),
+                new(Xbox360MaterialSchemaIds.ReceivesShadowsFieldId, "Receives Shadows", PlatformMaterialFieldKind.Boolean, "true", true, []),
                 new(Xbox360MaterialSchemaIds.TransparencyFieldId, "Transparency", PlatformMaterialFieldKind.Choice, Xbox360MaterialSchemaIds.OpaqueTransparency, true,
                     [Xbox360MaterialSchemaIds.OpaqueTransparency])
             ]);
@@ -100,6 +102,9 @@ public static class Xbox360PlatformDefinitionFactory {
                 ])],
             [
                 new PlatformComponentSupportRule("helengine.meshcomponent", PlatformComponentSupportKind.Transform, "Static triangle-list meshes with 16-bit indices are drawn.", "Remove meshes that need 32-bit indices."),
+                new PlatformComponentSupportRule("helengine.RigidBody3DComponent", PlatformComponentSupportKind.Transform, "Generated HelPhysics integrates typed rigid bodies.", string.Empty),
+                new PlatformComponentSupportRule("helengine.BoxCollider3DComponent", PlatformComponentSupportKind.Transform, "Generated HelPhysics supports box-box and sphere-box contacts.", string.Empty),
+                new PlatformComponentSupportRule("helengine.SphereCollider3DComponent", PlatformComponentSupportKind.Transform, "Generated HelPhysics supports sphere-sphere and sphere-box contacts.", string.Empty),
                 new PlatformComponentSupportRule("helengine.cameracomponent", PlatformComponentSupportKind.Transform, "Perspective cameras are supported and supply their own field of view.", "Keep at least one authored camera."),
                 // Lights package and are then ignored. Declaring them unsupported instead fails
                 // the build outright, and a scene that merely lights a cube it cannot light is

@@ -14,6 +14,7 @@
  * C++20), not the guest's freestanding flags; see tools/build.ps1.
  */
 #include "Core.hpp"
+#include "GeneratedRuntimeModuleRegistration.hpp"
 #include "AssetSerializer.hpp"
 #include "CoreInitializationOptions.hpp"
 #include "IContentStreamSource.hpp"
@@ -129,6 +130,7 @@ extern "C" int hel_core_boot(void) {
     g_render2d = new helengine::x360::X360RenderManager2D();
     g_input = new helengine::x360::X360InputBackend();
     g_core->Initialize(g_render3d, g_render2d, g_input, g_platform, g_options);
+    ::RegisterGeneratedRuntimeModules(g_core);
     hel_log("HEL core: ready");
     hel_log_u32("HEL core: heap allocations after initialize",
                 hel_heap_live_allocations());
@@ -189,6 +191,7 @@ extern "C" int hel_core_draw(void) {
         return 0;
     }
     g_core->Draw();
+    g_render2d->DrawDebugBuildIndicator();
     g_core->CompleteFrameBoundary();
     if (g_frames == 0) {
         hel_log("HEL core: first update and draw complete");

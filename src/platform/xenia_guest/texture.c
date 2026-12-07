@@ -169,12 +169,14 @@ int hel_texture_create_native(const uint8_t *colors, uint32_t colors_length,
     return HEL_OK;
 }
 
+int hel_texture_is_live(HelTexture texture) {
+    return texture != 0 && texture <= g_texture_count &&
+        g_textures[texture - 1u].block.virt != 0 && !g_textures[texture - 1u].retired;
+}
+
 void hel_texture_bind(HelTexture texture) {
-    if (texture == 0 || texture > g_texture_count) {
-        return;
-    }
+    if (!hel_texture_is_live(texture)) return;
     const HelTextureSlot *slot = &g_textures[texture - 1u];
-    if (!slot->block.virt || slot->retired) return;
 
     /* Sizes are stored with one subtracted from each component, and the base
        address is shifted right by twelve, which is why a page-aligned

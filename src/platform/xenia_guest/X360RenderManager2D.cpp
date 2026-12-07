@@ -1,4 +1,6 @@
 #include "X360RenderManager2D.hpp"
+#include "RenderCommandList2D.hpp"
+#include "RenderCommand2DType.hpp"
 
 #include "AssetSerializer.hpp"
 #include "Core.hpp"
@@ -223,6 +225,53 @@ void X360RenderManager2D::endFrame() {
     hel_log_u32("HEL render2d: interface arena peak bytes", hel_ui_peak_bytes());
 }
 
+/// Uses the existing depth-free native UI primitive path without creating any scene objects or textures.
+void X360RenderManager2D::DrawDebugBuildIndicator() {
+    const int32_t width = static_cast<int32_t>(hel_video_width());
+    const int32_t height = static_cast<int32_t>(hel_video_height());
+    auto* commands = BuildDebugBuildIndicatorCommands(width, height);
+    if (commands == nullptr) return;
+    flushSharedBatch();
+    viewportX_ = viewportY_ = 0;
+    viewportWidth_ = static_cast<float>(width);
+    viewportHeight_ = static_cast<float>(height);
+    activeScissor_ = ::float4(0, 0, width, height);
+    if (hel_ui_set_scissor(0, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(height)) != HEL_OK)
+        he_cpp_custom::Fail("Xbox360 debug badge scissor is outside the backbuffer");
+    const uint16_t indices[] = {0, 1, 2, 2, 1, 3};
+    for (int32_t index = 0; index < commands->get_Count(); ++index) {
+        ::float4 bounds, source(0, 0, 1, 1);
+        ::byte4 color;
+        HelTexture texture = 0;
+        if (commands->GetCommandType(index) == ::RenderCommand2DType::RoundedRect) {
+            const auto payload = commands->GetRoundedRectPayloadIndex(index);
+            bounds = commands->GetRoundedRectBounds(payload);
+            color = commands->GetRoundedRectFillColor(payload);
+        } else if (commands->GetCommandType(index) == ::RenderCommand2DType::GlyphQuad) {
+            const auto payload = commands->GetGlyphQuadPayloadIndex(index);
+            bounds = commands->GetGlyphQuadBounds(payload);
+            source = commands->GetGlyphQuadSourceRect(payload);
+            color = commands->GetGlyphQuadColor(payload);
+            auto* atlas = dynamic_cast<X360RuntimeTexture*>(commands->GetGlyphQuadTexture(payload));
+            if (!atlas || !atlas->handle || atlas->get_IsDisposed()) he_cpp_custom::Fail("Xbox360 debug badge requires a live font atlas");
+            texture = atlas->handle;
+        } else {
+            he_cpp_custom::Fail("Xbox360 debug badge received an unsupported command");
+        }
+        float rgba[4];
+        colour_from_byte4(color, rgba);
+        HelVertex vertices[4];
+        for (int corner = 0; corner < 4; ++corner) {
+            const bool right = (corner & 1) != 0, bottom = (corner & 2) != 0;
+            fill_vertex(&vertices[corner], static_cast<float>(::RealEvaluation(bounds.X) + (right ? ::RealEvaluation(bounds.Z) : ::RealEvaluation(0))),
+                static_cast<float>(::RealEvaluation(bounds.Y) + (bottom ? ::RealEvaluation(bounds.W) : ::RealEvaluation(0))), rgba,
+                static_cast<float>(::RealEvaluation(source.X) + (right ? ::RealEvaluation(source.Z) : ::RealEvaluation(0))),
+                static_cast<float>(::RealEvaluation(source.Y) + (bottom ? ::RealEvaluation(source.W) : ::RealEvaluation(0))));
+        }
+        if (!submit(vertices, 4, indices, 6, texture)) he_cpp_custom::Fail("Xbox360 debug badge GPU submission failed");
+    }
+}
+
 void X360RenderManager2D::Visit(::IDrawable2D *drawable) {
     if (drawable == nullptr) {
         shapesSkipped_++;
@@ -291,7 +340,7 @@ bool X360RenderManager2D::submit(const HelVertex *vertices,
 
     const int error =
         hel_draw_ui_textured(vertices, vertexCount, indices, indexCount,
-                             &transform, &params, texture);
+                             &transform, texture ? &params : nullptr, texture);
     if (error != HEL_OK) {
         shapesSkipped_++;
         return false;

@@ -35,12 +35,10 @@ public sealed class Xbox360ShaderArtifactCookerTests {
 
     [Fact]
     public void Real_shared_source_cooks_deterministically_and_failure_preserves_existing_files() {
-        string root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "builder", "Xbox360PlatformAssetBuilder.cs")))
-            root = Directory.GetParent(root)?.FullName ?? throw new DirectoryNotFoundException("Xbox360 checkout");
+        string root = Xbox360TestPaths.RepositoryRoot();
         string sourcePath = Path.GetFullPath(Path.Combine(root, "../helengine/engine/helengine.editor/shaders/builtin/SpriteBatchShader.hlsl"));
         string shaderc = Path.GetFullPath(Path.Combine(root, "../helengine-wiiu/builder/bin/Debug/net9.0-windows/runtimes/win-x64/native/shaderc_shared.dll"));
-        string output = Path.Combine(root, ".artifacts", "cooker-tests", Guid.NewGuid().ToString("N"));
+        string output = Xbox360TestPaths.NewOutput("cooker-tests");
         var cooker = new Xbox360ShaderArtifactCooker(new(shadercLibraryPath: shaderc));
         PlatformShaderArtifactCookRequest Request(string text) => new(output, "x360", "release", "x360-unlit", [Batch(), Batch()],
             [new PlatformShaderArtifactCookSource("SpriteBatchShader", "test-snapshot", text, sourcePath)], helengine.NumericPrecisionPolicy.Default);

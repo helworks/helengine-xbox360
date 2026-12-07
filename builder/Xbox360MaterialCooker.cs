@@ -5,7 +5,7 @@ using helengine.baseplatform.Results;
 namespace helengine.x360.builder;
 
 /// <summary>
-/// Cooks the opaque unlit material subset into the engine's platform material payload.
+/// Cooks opaque unlit materials with an optional diffuse texture into the platform material payload.
 /// </summary>
 /// <remarks>
 /// Everything this target cannot draw yet is rejected with a message naming the material,
@@ -28,13 +28,15 @@ public sealed class Xbox360MaterialCooker {
         }
 
         string texture = Resolve(request.FieldValues, Xbox360MaterialSchemaIds.TextureRelativePathFieldId);
-        if (!string.IsNullOrWhiteSpace(texture)) {
-            throw new InvalidOperationException($"The Xbox 360 renderer has no texture path yet, so '{request.MaterialRelativePath}' cannot be cooked with a texture binding.");
+        if (meshShader && texture.Length != 0) {
+            throw new InvalidOperationException($"Xbox 360 MeshMaterialV1 is textureless; '{request.MaterialRelativePath}' requested a texture binding.");
         }
+        if (texture.Length != 0) texture = Xbox360ContentStager.NormalizeRelativePath(texture);
 
         string lighting = Resolve(request.FieldValues, Xbox360MaterialSchemaIds.LightingModeFieldId, Xbox360MaterialSchemaIds.UnlitLightingMode);
-        if (!string.Equals(lighting, Xbox360MaterialSchemaIds.UnlitLightingMode, StringComparison.OrdinalIgnoreCase)) {
-            throw new InvalidOperationException($"The Xbox 360 renderer is unlit; '{request.MaterialRelativePath}' requested '{lighting}'.");
+        bool lit = string.Equals(lighting, Xbox360MaterialSchemaIds.LitLightingMode, StringComparison.OrdinalIgnoreCase);
+        if ((!lit && !string.Equals(lighting, Xbox360MaterialSchemaIds.UnlitLightingMode, StringComparison.OrdinalIgnoreCase)) || (lit && meshShader)) {
+            throw new InvalidOperationException($"Xbox 360 opaque materials support unlit or Lambert lit; MeshMaterialV1 stays unlit. '{request.MaterialRelativePath}' requested '{lighting}'.");
         }
 
         string transparency = Resolve(request.FieldValues, Xbox360MaterialSchemaIds.TransparencyFieldId, Xbox360MaterialSchemaIds.OpaqueTransparency);
@@ -71,19 +73,45 @@ public sealed class Xbox360MaterialCooker {
             return new PlatformMaterialCookResult(helengine.ShaderMaterialAssetBinarySerializer.SerializeToBytes(material), [dependency]);
         }
 
+        // MeshMaterialV1 returned above: its shader ABI and fixed false flags are unchanged.
+        bool envelope = request.FieldValues.ContainsKey(Xbox360MaterialSchemaIds.CastsShadowsFieldId) ||
+                        request.FieldValues.ContainsKey(Xbox360MaterialSchemaIds.ReceivesShadowsFieldId);
+        bool casts = ResolveShadowFlag(request.FieldValues, Xbox360MaterialSchemaIds.CastsShadowsFieldId);
+        bool receives = ResolveShadowFlag(request.FieldValues, Xbox360MaterialSchemaIds.ReceivesShadowsFieldId);
+
         helengine.PlatformMaterialAsset cooked = new() {
             Id = request.MaterialAssetId,
             RendererFamilyId = Xbox360MaterialSchemaIds.RendererFamilyId,
-            TextureRelativePath = string.Empty,
+            TextureRelativePath = texture,
             DoubleSided = false,
             UseVertexColor = false,
-            Lit = false,
+            Lit = lit,
             BaseColorR = r,
             BaseColorG = g,
             BaseColorB = b,
             BaseColorA = a
         };
-        return new PlatformMaterialCookResult(helengine.files.AssetSerializer.SerializeToBytes(cooked, request.NumericPolicy), []);
+        byte[] body = helengine.files.AssetSerializer.SerializeToBytes(cooked, request.NumericPolicy);
+        if (!envelope) return new PlatformMaterialCookResult(body, []);
+        // X360-owned envelope. The official policy-specific HELE body remains byte-identical.
+        if (body.Length < 1 || body.Length > 1024 * 1024)
+            throw new InvalidOperationException("Xbox 360 opaque shadow material body must be 1..1048576 bytes.");
+        byte[] bytes = new byte[12 + body.Length];
+        bytes[0] = 0x58; bytes[1] = 0x33; bytes[2] = 0x50; bytes[3] = 0x4D; // X3PM
+        bytes[4] = 1;
+        bytes[5] = (byte)((casts ? 1 : 0) | (receives ? 2 : 0));
+        // bytes6..7 remain zero; inner length is always U32LE, independent of numeric policy.
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8, 4), (uint)body.Length);
+        body.CopyTo(bytes, 12);
+        return new PlatformMaterialCookResult(bytes, []);
+    }
+
+    /// <summary>Defaults absent shadow fields to true; explicit malformed values are rejected.</summary>
+    static bool ResolveShadowFlag(IReadOnlyDictionary<string, string> values, string key) {
+        if (!values.TryGetValue(key, out string value)) return true;
+        if (!bool.TryParse(value?.Trim(), out bool flag))
+            throw new InvalidOperationException($"Xbox 360 opaque material field '{key}' must be true or false.");
+        return flag;
     }
 
     /// <summary>Returns the trimmed field value, or the fallback when the field is absent or blank.</summary>

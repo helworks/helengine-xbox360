@@ -10,6 +10,8 @@
 #include "RenderManager3D.hpp"
 #include "RuntimeModel.hpp"
 #include "RuntimeMaterial.hpp"
+#include "X360RuntimeMaterial.hpp"
+#include "x360_planar_shadow.h"
 /* Says whether the generated core resolves materials as cooked platform-owned
    payloads, which is what decides whether the cooked entry points below exist
    to override. */
@@ -30,7 +32,8 @@ namespace helengine::x360 {
 /// <summary>A model uploaded to the backend's mesh storage.</summary>
 class X360RuntimeModel final : public ::RuntimeModel {
 public:
-    X360RuntimeModel(HelMesh mesh, uint32_t vertexCount, uint32_t indexCount);
+    X360RuntimeModel(HelMesh mesh, uint32_t vertexCount, uint32_t indexCount,
+                     HelPlanarPoint* shadowVertices, uint16_t* shadowIndices);
     /// Releases the model's GPU handle and owned Core data when the last owner is gone.
     ~X360RuntimeModel() override;
     /// Retires GPU buffers until the present fence and clears ownership idempotently.
@@ -40,29 +43,15 @@ public:
     HelMesh mesh() const { return mesh_; }
     uint32_t vertexCount() const { return vertexCount_; }
     uint32_t indexCount() const { return indexCount_; }
+    const HelPlanarPoint* shadowVertices() const { return shadowVertices_; }
+    const uint16_t* shadowIndices() const { return shadowIndices_; }
 
 private:
     HelMesh mesh_ = 0;
     uint32_t vertexCount_ = 0;
     uint32_t indexCount_ = 0;
-};
-
-/// <summary>
-/// A cooked material, carrying the one value this renderer can act on.
-/// </summary>
-/// <remarks>
-/// The cooker rejects textures, lighting and transparency by name, so the base
-/// colour is all that survives cooking and all that is kept here. It reaches
-/// the GPU as a per-draw constant that the vertex shader multiplies the
-/// lighting by.
-/// </remarks>
-class X360RuntimeMaterial final : public ::RuntimeMaterial {
-public:
-    /// <summary>The cooked base colour, packed 0xRRGGBBAA.</summary>
-    uint32_t baseColor = 0xFFFFFFFFu;
-    HelShaderProgram program = {};
-    uint32_t pixelConstants[4] = {};
-    static X360RuntimeMaterial *FromShaderAsset(::ShaderMaterialAsset *asset);
+    HelPlanarPoint* shadowVertices_ = nullptr;
+    uint16_t* shadowIndices_ = nullptr;
 };
 
 /// <summary>Draws the engine's scene through the Xenos backend.</summary>
@@ -116,6 +105,11 @@ public:
     int lastDrawError() const { return lastDrawError_; }
 
 private:
+    /// <summary>Creates the colour/state portion before the path overload attaches its unique texture upload.</summary>
+    X360RuntimeMaterial *buildPlatformMaterial(::PlatformMaterialAsset *asset);
+    /// <summary>Loads a referenced diffuse upload through the existing 2D renderer or fails before any substitute draw.</summary>
+    void attachCookedTexture(X360RuntimeMaterial *material, const HeCppString &texturePath,
+                            const HeCppString &materialPath, ::IContentStreamSource *source);
     uint32_t models_ = 0;
     uint32_t materials_ = 0;
     uint32_t lastDrawnCount_ = 0;

@@ -10,7 +10,7 @@ public static class Xbox360MaterialSchemaIds {
     /// <summary>Graphics profile the schema belongs to.</summary>
     public const string RendererFamilyId = "x360-unlit";
 
-    /// <summary>Schema for the only material this target currently cooks.</summary>
+    /// <summary>Opaque unlit material schema with an optional clamp/linear, single-level diffuse texture.</summary>
     public const string OpaqueSchemaId = "x360-opaque-unlit";
 
     public const string MeshShaderSchemaId = "x360-mesh-shader-v1";
@@ -22,14 +22,23 @@ public static class Xbox360MaterialSchemaIds {
     /// <summary>Base colour field, the one value the renderer reads today.</summary>
     public const string BaseColorFieldId = "base-color";
 
-    /// <summary>Texture path field, accepted by the schema but rejected by the cooker until textures exist.</summary>
+    /// <summary>Content-relative path of the optional cooked diffuse texture consumed by opaque/unlit materials.</summary>
     public const string TextureRelativePathFieldId = "texture-relative-path";
 
     /// <summary>Lighting mode field.</summary>
     public const string LightingModeFieldId = "lighting-mode";
 
-    /// <summary>Only lighting mode implemented: the shader does no lighting.</summary>
+    /// <summary>Default lighting mode; keeps existing opaque materials and interface draws unlit.</summary>
     public const string UnlitLightingMode = "unlit";
+
+    /// <summary>Opaque diffuse Lambert lighting with one directional light and ambient.</summary>
+    public const string LitLightingMode = "lit";
+
+    /// <summary>Opaque material directional-shadow participation; defaults true.</summary>
+    public const string CastsShadowsFieldId = "casts-shadows";
+
+    /// <summary>Opaque material directional-shadow reception; defaults true.</summary>
+    public const string ReceivesShadowsFieldId = "receives-shadows";
 
     /// <summary>Transparency field.</summary>
     public const string TransparencyFieldId = "transparency";

@@ -7,9 +7,7 @@ namespace helengine.x360.builder.tests;
 public sealed class Xbox360MeshMaterialTests {
     [Fact]
     public void Material_dependency_cooks_real_pair_and_shared_payload_roundtrips() {
-        string root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "builder", "Xbox360PlatformAssetBuilder.cs")))
-            root = Directory.GetParent(root)?.FullName ?? throw new DirectoryNotFoundException();
+        string root = Xbox360TestPaths.RepositoryRoot();
         var fields = new Dictionary<string, string> {
             ["shader-asset-id"] = "mesh-material", ["vertex-program"] = "mesh.vs", ["pixel-program"] = "mesh.ps", ["base-color"] = "#804020FF"
         };
@@ -29,7 +27,7 @@ public sealed class Xbox360MeshMaterialTests {
         Assert.Equal(MaterialCullMode.Back, material.RenderState.CullMode);
         string sourcePath = Path.Combine(root, "tests/shaders/mesh-material.hlsl");
         string text = File.ReadAllText(sourcePath);
-        string output = Path.Combine(root, ".artifacts/mesh-material-tests", Guid.NewGuid().ToString("N"));
+        string output = Xbox360TestPaths.NewOutput("mesh-material-tests");
         var cooker = new Xbox360ShaderArtifactCooker(new(shadercLibraryPath: Path.GetFullPath(Path.Combine(root, "../helengine-wiiu/builder/bin/Debug/net9.0-windows/runtimes/win-x64/native/shaderc_shared.dll"))));
         PlatformShaderArtifactCookRequest ShaderRequest(string source) => new(output, "x360", "release", "x360-unlit", [dependency],
             [new("mesh-material", "snapshot", source, sourcePath)], helengine.NumericPrecisionPolicy.Default);

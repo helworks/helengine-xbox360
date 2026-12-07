@@ -19,6 +19,7 @@
 #include "shaded_vs.h"
 #include "textured_ps.h"
 #include "textured_vs.h"
+#include "textured_lit_vs.h"
 #include "unlit_ps.h"
 #include "unlit_vs.h"
 
@@ -72,6 +73,9 @@ int hel_shaders_validate(void) {
     err = validate_ucode("HEL shader: textured pixel", hel_shader_textured_ps,
                          HEL_SHADER_TEXTURED_PS_DWORDS);
     if (err) return err;
+    err = validate_ucode("HEL shader: textured Lambert vertex", hel_shader_textured_lit_vs,
+                         HEL_SHADER_TEXTURED_LIT_VS_DWORDS);
+    if (err) return err;
     g_validated = 1;
     return HEL_OK;
 }
@@ -124,7 +128,7 @@ void hel_shaders_emit_kind(HelShaderKind kind) {
         vertex = hel_shader_shaded_vs;
         vertex_dwords = HEL_SHADER_SHADED_VS_DWORDS;
         vertex_registers = 9u;
-    } else if (kind == HEL_SHADER_TEXTURED) {
+    } else if (kind == HEL_SHADER_TEXTURED || kind == HEL_SHADER_TEXTURED_LIT) {
         vertex = hel_shader_textured_vs;
         vertex_dwords = HEL_SHADER_TEXTURED_VS_DWORDS;
         pixel = hel_shader_textured_ps;
@@ -132,6 +136,11 @@ void hel_shaders_emit_kind(HelShaderKind kind) {
         vertex_registers = 5u;
         pixel_registers = 2u;
         interpolators = 1u; /* two, encoded as the count minus one */
+        if (kind == HEL_SHADER_TEXTURED_LIT) {
+            vertex = hel_shader_textured_lit_vs;
+            vertex_dwords = HEL_SHADER_TEXTURED_LIT_VS_DWORDS;
+            vertex_registers = 10u; /* r0..r10, including retained UV */
+        }
     }
     static int reported_textured;
     if (kind == HEL_SHADER_TEXTURED && !reported_textured) {

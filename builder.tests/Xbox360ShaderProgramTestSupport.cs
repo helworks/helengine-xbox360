@@ -188,14 +188,7 @@ internal static class Xbox360ShaderProgramTestSupport {
             ?? throw new InvalidOperationException("The real Xbox 360 shader backend returned an unexpected result type.");
     }
 
-    static string FindRepositoryRoot() {
-        for (DirectoryInfo directory = new(AppContext.BaseDirectory); directory != null; directory = directory.Parent) {
-            if (File.Exists(Path.Combine(directory.FullName, "tests", "shaders", "fixtures", "transform_vs.hlsl"))) {
-                return directory.FullName;
-            }
-        }
-        throw new DirectoryNotFoundException("Could not locate the checkout containing tests/shaders/fixtures.");
-    }
+    static string FindRepositoryRoot() => Xbox360TestPaths.RepositoryRoot();
 
     sealed class EmptyIncludeResolver : IShaderIncludeResolver {
         public ShaderIncludeResult Resolve(string requestingFile, string includePath) =>
