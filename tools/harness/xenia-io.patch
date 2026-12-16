@@ -1,0 +1,261 @@
+diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
+--- a/src/xenia/emulator.cc
++++ b/src/xenia/emulator.cc
+@@ -10,6 +10,7 @@
+ #include <ranges>
+ 
+ #include "xenia/emulator.h"
++#include "xenia/kernel/helworks_io.h"
+ 
+ #include "config.h"
+ #include "third_party/fmt/include/fmt/format.h"
+@@ -201,7 +202,8 @@
+         graphics_system_factory,
+     std::function<std::vector<std::unique_ptr<hid::InputDriver>>(ui::Window*)>
+         input_driver_factory) {
++  if (!helworks_io::model().valid()) return X_STATUS_UNSUCCESSFUL;
+   X_STATUS result = X_STATUS_UNSUCCESSFUL;
+ 
+   display_window_ = display_window;
+   imgui_drawer_ = imgui_drawer;
+diff --git a/src/xenia/kernel/xfile.cc b/src/xenia/kernel/xfile.cc
+--- a/src/xenia/kernel/xfile.cc
++++ b/src/xenia/kernel/xfile.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "xenia/kernel/xfile.h"
++#include "xenia/kernel/helworks_io.h"
+ #include "xenia/vfs/virtual_file_system.h"
+ 
+ #include "xenia/base/byte_stream.h"
+ #include "xenia/kernel/kernel_state.h"
+@@ -164,16 +165,22 @@
+                 memory::PageAccess::kReadWrite) {
+           result = X_STATUS_ACCESS_VIOLATION;
+         } else {
++          const auto io_start = helworks_io::model().begin();
+           result = file_->ReadSync(
+               std::span<uint8_t>(
+                   buffer_physical_heap
+                       ? memory()->TranslatePhysical(
+                             buffer_physical_heap->GetPhysicalAddress(
+                                 buffer_guest_address))
+                       : memory()->TranslateVirtual(buffer_guest_address),
+                   buffer_length),
+               size_t(byte_offset), &bytes_read);
++          if (XSUCCEEDED(result) && bytes_read) {
++            helworks_io::model().finish(
++                io_start, device()->mount_path(), false, entry()->absolute_path(),
++                byte_offset, static_cast<uint32_t>(bytes_read));
++          }
+           if (out_pending && !is_synchronous_) {
+             *out_pending = device()->is_io_queued() ||
+                            (!allow_buffering_ && result == X_STATUS_SUCCESS);
+           }
+@@ -306,11 +313,17 @@
+   }
+ 
+   size_t bytes_written = 0;
++  const auto io_start = helworks_io::model().begin();
+   X_STATUS result = file_->WriteSync(
+       std::span<uint8_t>(memory()->TranslateVirtual(buffer_guest_address),
+                          buffer_length),
+       size_t(byte_offset), &bytes_written);
++  if (XSUCCEEDED(result) && bytes_written) {
++    helworks_io::model().finish(
++        io_start, device()->mount_path(), true, entry()->absolute_path(),
++        byte_offset, static_cast<uint32_t>(bytes_written));
++  }
+   if (out_pending && !is_synchronous_) {
+     *out_pending = device()->is_io_queued() ||
+                    (!allow_buffering_ && buffer_length && !extends_file &&
+                     result == X_STATUS_SUCCESS);
+diff --git a/src/xenia/kernel/helworks_io.h b/src/xenia/kernel/helworks_io.h
+new file mode 100644
+--- /dev/null
++++ b/src/xenia/kernel/helworks_io.h
+@@ -0,0 +1,184 @@
++// Experimental, process-local host pacing for the Helworks Xenia harness.
++#pragma once
++
++#include <algorithm>
++#include <charconv>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <thread>
++
++namespace helworks_io {
++using Clock = std::chrono::steady_clock;
++using Time = Clock::time_point;
++using Us = std::chrono::microseconds;
++
++enum class Medium { other, dvd, hdd };
++
++inline Medium classify(std::string_view mount) {
++  if (!mount.empty() && mount.back() == '\\') mount.remove_suffix(1);
++  if (mount == "\\Device\\Cdrom0") return Medium::dvd;
++  constexpr std::string_view content = "\\Device\\Content\\";
++  if (mount == "\\Device\\Harddisk0\\Partition1" ||
++      (mount.size() > content.size() && mount.starts_with(content) &&
++       mount.find_first_not_of("0123456789", content.size()) ==
++           std::string_view::npos)) {
++    return Medium::hdd;
++  }
++  return Medium::other;
++}
++
++struct Config {
++  bool paced = false;
++  uint32_t dvd_read = 1, dvd_seek = 1, hdd_read = 1, hdd_write = 1;
++  uint32_t dvd_bps = 12582912, seek_us = 100000;
++  uint32_t read_bps = 41943040, write_bps = 33554432;
++  std::string run_id;
++
++  static bool number(const char* key, uint32_t& value, uint32_t low = 1,
++                     uint32_t high = 16) {
++    const char* raw = std::getenv(key);
++    if (!raw) return true;
++    std::string_view text(raw);
++    if (text.empty() || (text.size() > 1 && text.front() == '0')) return false;
++    const auto end = raw + text.size();
++    const auto result = std::from_chars(raw, end, value);
++    return result.ec == std::errc{} && result.ptr == end && value >= low &&
++           value <= high;
++  }
++
++  bool parse() {
++    if (const char* raw = std::getenv("HELWORKS_IO_MODE")) {
++      const std::string_view mode(raw);
++      if (mode != "model" && mode != "bypass") return false;
++      paced = mode == "model";
++    }
++    if (const char* raw = std::getenv("HELWORKS_IO_RUN_ID")) {
++      run_id = raw;
++      if (run_id.size() != 32 ||
++          run_id.find_first_not_of("0123456789abcdefABCDEF") !=
++              std::string::npos) return false;
++    }
++    return number("HELWORKS_DVD_READ", dvd_read) &&
++           number("HELWORKS_DVD_SEEK", dvd_seek) &&
++           number("HELWORKS_HDD_READ", hdd_read) &&
++           number("HELWORKS_HDD_WRITE", hdd_write) &&
++           number("HELWORKS_DVD_READ_BPS", dvd_bps, 65536, 4000000000u) &&
++           number("HELWORKS_DVD_SEEK_US", seek_us, 0, 1000000) &&
++           number("HELWORKS_HDD_READ_BPS", read_bps, 65536, 4000000000u) &&
++           number("HELWORKS_HDD_WRITE_BPS", write_bps, 65536, 4000000000u);
++  }
++
++  void report() const {
++    const auto id = run_id.empty() ? std::string{} :
++        ",\"run_id\":\"" + run_id + "\"";
++    std::fprintf(stderr,
++        "HELWORKS_IO {\"platform\":\"x360\",\"io\":{\"dvd_read\":%u,"
++        "\"dvd_seek\":%u,\"hdd_read\":%u,\"hdd_write\":%u},\"mode\":\"%s\","
++        "\"clock\":\"host_steady\",\"baseline\":{\"dvd_read_bps\":%u,"
++        "\"dvd_seek_us\":%u,\"hdd_read_bps\":%u,\"hdd_write_bps\":%u}%s}\n",
++        dvd_read, dvd_seek, hdd_read, hdd_write, paced ? "paced" : "bypass",
++        dvd_bps, seek_us, read_bps, write_bps, id.c_str());
++    std::fflush(stderr);
++  }
++};
++
++inline uint64_t ceil_div(uint64_t n, uint64_t d) {
++  return n / d + (n % d != 0);
++}
++
++// One queue per medium, in host completion order. XFile requests are <= 32 bits.
++struct Schedule {
++  Time dvd_end{}, hdd_end{};
++  bool positioned = false;
++  std::string dvd_file;
++  uint64_t dvd_next = 0;
++  uint64_t dvd_bytes = 0, seeks = 0, read_bytes = 0, write_bytes = 0;
++
++  Time reserve(const Config& cfg, Medium medium, bool write,
++               std::string_view file, uint64_t offset, uint32_t bytes,
++               Time started) {
++    if (!cfg.paced || !bytes || medium == Medium::other ||
++        (medium == Medium::dvd && write)) return started;
++    uint64_t rate, seek = 0;
++    if (medium == Medium::dvd) {
++      rate = uint64_t(cfg.dvd_bps) * cfg.dvd_read;
++      if ((!positioned && offset != 0) ||
++          (positioned && (dvd_file != file || dvd_next != offset))) {
++        seek = ceil_div(cfg.seek_us, cfg.dvd_seek);
++        ++seeks;
++      }
++      positioned = true;
++      dvd_file = file;
++      dvd_next = offset + bytes;
++      dvd_bytes += bytes;
++    } else if (write) {
++      rate = uint64_t(cfg.write_bps) * cfg.hdd_write;
++      write_bytes += bytes;
++    } else {
++      rate = uint64_t(cfg.read_bps) * cfg.hdd_read;
++      read_bytes += bytes;
++    }
++    auto& end = medium == Medium::dvd ? dvd_end : hdd_end;
++    end = std::max(started, end) + Us(ceil_div(uint64_t(bytes) * 1000000, rate) + seek);
++    return end;
++  }
++};
++
++class Model {
++ public:
++  Model() : valid_(config_.parse()) {
++    if (valid_) {
++      config_.report();
++    } else {
++      std::fputs("HELWORKS_IO_ERROR invalid timing configuration\n", stderr);
++    }
++  }
++
++  ~Model() {
++    if (!valid_ || !config_.paced) return;
++    std::fprintf(stderr,
++        "HELWORKS_IO_STATS {\"platform\":\"x360\",\"run_id\":\"%s\","
++        "\"dvd_bytes\":%llu,\"dvd_seeks\":%llu,\"hdd_read_bytes\":%llu,"
++        "\"hdd_write_bytes\":%llu}\n",
++        config_.run_id.c_str(),
++        static_cast<unsigned long long>(schedule_.dvd_bytes),
++        static_cast<unsigned long long>(schedule_.seeks),
++        static_cast<unsigned long long>(schedule_.read_bytes),
++        static_cast<unsigned long long>(schedule_.write_bytes));
++  }
++
++  bool valid() const { return valid_; }
++  Time begin() const { return config_.paced ? Clock::now() : Time{}; }
++
++  void finish(Time started, std::string_view mount, bool write,
++              std::string_view path, uint64_t offset, uint32_t bytes) {
++    if (!valid_ || !config_.paced || !bytes) return;
++    const auto medium = classify(mount);
++    if (medium == Medium::other || (write && medium == Medium::dvd)) return;
++    Time deadline;
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      deadline = schedule_.reserve(config_, medium, write, path, offset, bytes, started);
++    }
++    // Slow backend calls consume their own budget. No lock shared by queues
++    // is held while sleeping. The guest clock and scheduler remain untouched.
++    if (deadline > Clock::now()) std::this_thread::sleep_until(deadline);
++  }
++
++ private:
++  Config config_;
++  bool valid_;
++  std::mutex mutex_;
++  Schedule schedule_;
++};
++
++inline Model& model() {
++  static Model instance;
++  return instance;
++}
++}  // namespace helworks_io
