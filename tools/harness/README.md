@@ -1,20 +1,31 @@
 # Xbox 360 · Temporização experimental de I/O no Xenia Canary
 
+O [ensaio de Pause](pause/README.md) fica separado do modelo de mídia. O executável com os observadores PowerPC conserva os dispositivos originais do Xenia.
+
+## Iteração C# do Harness
+
+O [conversor incremental](iteration/gameplay.py) mantém o processo Roslyn aberto para as duas classes C# do Harness. Usa o trabalhador compartilhado de `helengine-ps1`, as referências gerenciadas e as fontes A/B comuns em `builds/helengine-xbox/xbox/harness`. Escolhe `--platform x360`, ordem big-endian e o perfil de C++ da [definição da plataforma](../../builder/Xbox360PlatformDefinitionFactory.cs), incluindo ponteiros de quatro bytes, `X360RuntimeProvider.hpp`, `X360Math.hpp` e exceções desativadas. A camada nativa do Xbox original não participa.
+
+Com `HELWORKS_SWEET_TEMP`, `TEMP`, `TMP`, `TMPDIR` e `DOTNET_CLI_HOME` na mesma reserva privada válida, execute `py -3.11 -B tools/harness/iteration/gameplay.py` na raiz de `helengine-x360`. Dentro de `with session() as build`, cada chamada `build(diretorio)` recebe a pasta das duas classes e retorna o caminho da saída temporária e os milissegundos de conversão. As saídas deixam de existir após a sessão.
+
+Em 16/12/2026 o ensaio A/B/A mediu 6.828, 375 e 250 ms. O SHA-256 da concatenação dos quatro arquivos C++ passou de `36f23bd7abd14965bebc991004e4e64d5938c1c034162802dd40daa49f3153e9` para `20f87786998f53ce6871d9fcf0ff16376f4efb4a439dd178ea42748fce2fd077` e voltou ao primeiro valor. O teste mede somente essa conversão. Permanecem pendentes a comparação com o projeto completo do Xbox 360 e o vínculo ao ELF e XEX para a prova Code. A falha anterior CPP1001 na conversão da classe PaintCheckpointOperation do motor não é exercitada pelas duas classes.
+
 O [patch](xenia-io.patch) limita a velocidade de conclusão das chamadas de arquivo do código convidado. Serve para comparar cargas da harness com um perfil artificial conhecido. Não acelera o host, não altera os ticks do convidado e não representa uma medição do hardware físico.
 
 ## Aplicação em cópia privada
 
-Use uma árvore Xenia Canary já preparada pelo adaptador Emucap. As referências vieram de `emucap/adapters/xenia/work/xenia-canary` em leitura. Antes de alterar a cópia, confira os dois hashes. Uma revisão divergente precisa de nova conferência dos pontos de integração.
+Use uma árvore Xenia Canary já preparada pelo adaptador Emucap. As referências vieram de `emucap/adapters/xenia/work/xenia-canary` em leitura. Antes de alterar a cópia, confira os três hashes. Uma revisão divergente precisa de nova conferência dos pontos de integração.
 
 | Entrada no Xenia | SHA-256 |
 | --- | --- |
 | `src/xenia/emulator.cc` | `7b980249a9c5aae10b07b066e144650ae8eb0b67a5c8a6c5cb2eb3d700bbc593` |
 | `src/xenia/kernel/xfile.cc` | `4cc7e70fd5fedb4e3332e87943e5dfd036f86a16c8fd9bb821b02d59fdc3f39d` |
+| `src/xenia/kernel/xboxkrnl/xboxkrnl_io_info.cc` | `8844eff40c5ce1242a974ada9c0b2f1ca5ebd9c7091416c1d6bab6ea43072a1a` |
 
 Na raiz da cópia privada, com `PATCH` apontando para o arquivo absoluto, use estes comandos.
 
 ```bash
-sha256sum src/xenia/emulator.cc src/xenia/kernel/xfile.cc
+sha256sum src/xenia/emulator.cc src/xenia/kernel/{xfile.cc,xboxkrnl/xboxkrnl_io_info.cc}
 git apply --check --whitespace=error "$PATCH"
 git apply --whitespace=error "$PATCH"
 ```
@@ -33,6 +44,10 @@ A configuração é lida uma vez durante `Emulator::Setup`. Reinicie o processo 
 | `HELWORKS_DVD_SEEK` | 1 | 1 a 16, divide o tempo de busca DVD |
 | `HELWORKS_HDD_READ` | 1 | 1 a 16, multiplica bytes/s de leitura HDD |
 | `HELWORKS_HDD_WRITE` | 1 | 1 a 16, multiplica bytes/s de escrita HDD |
+| `HELWORKS_HDD_SEEK` | 1 | 1 a 16, divide o tempo de busca HDD |
+| `HELWORKS_HDD_SEEK_US` | 0 | 0 a 1000000 µs. Escolha uma duração positiva para ativar a espera de busca do HDD. |
+| `HELWORKS_DVD_CAPACITY_MIB` | 0 | 0 mantém a capacidade original. De 1 a 65536 informa o tamanho do DVD em MiB. |
+| `HELWORKS_HDD_CAPACITY_MIB` | 0 | 0 mantém a capacidade original. De 1 a 4194304 informa o tamanho do HDD em MiB. |
 | `HELWORKS_DVD_READ_BPS` | 12582912 | 65536 a 4000000000 bytes/s |
 | `HELWORKS_DVD_SEEK_US` | 100000 | 0 a 1000000 µs |
 | `HELWORKS_HDD_READ_BPS` | 41943040 | 65536 a 4000000000 bytes/s |
@@ -41,12 +56,14 @@ A configuração é lida uma vez durante `Emulator::Setup`. Reinicie o processo 
 A linha de stderr confirma a configuração carregada. Este exemplo usa multiplicadores 4, 2, 1 e 1.
 
 ```text
-HELWORKS_IO {"platform":"x360","io":{"dvd_read":4,"dvd_seek":2,"hdd_read":1,"hdd_write":1},"mode":"paced","clock":"host_steady","baseline":{"dvd_read_bps":12582912,"dvd_seek_us":100000,"hdd_read_bps":41943040,"hdd_write_bps":33554432},"run_id":"0123456789abcdef0123456789abcdef"}
+HELWORKS_IO {"platform":"x360","io":{"dvd_read":4,"dvd_seek":2,"hdd_read":1,"hdd_write":1,"hdd_seek":1},"mode":"paced","capacity_mib":{"dvd":0,"hdd":0},"clock":"host_steady","baseline":{"dvd_read_bps":12582912,"dvd_seek_us":100000,"hdd_read_bps":41943040,"hdd_write_bps":33554432,"hdd_seek_us":0},"run_id":"0123456789abcdef0123456789abcdef"}
 ```
 
 O modo `bypass` também informa os multiplicadores solicitados, mas não aplica espera. Para aferir a geração, exija o ID daquela execução e o modo correto. No encerramento regular do modo `paced`, uma linha `HELWORKS_IO_STATS` informa `dvd_bytes`, `dvd_seeks`, `hdd_read_bytes` e `hdd_write_bytes`. Um encerramento forçado pode impedir essa linha. A configuração inicial por si só não demonstra tráfego ou ganho.
 
 ## Cobertura e limites
+
+Em `model`, o gancho em `NtQueryVolumeInformationFile` calcula o tamanho informado em unidades de alocação inteiras para `XFileFsSizeInformation`. O DVD é somente leitura e informa zero unidades livres. O HDD informa o menor valor entre unidades disponíveis no dispositivo e o total virtual. O limite é informativo. O patch não impõe cota de escrita, altera a imagem ou reserva espaço no host. Em `bypass` as duas capacidades originais são preservadas. O contador adicional `hdd_seeks` inclui descontinuidades de posição ou mudança de arquivo entre leituras e escritas, mesmo com o custo de busca zerado.
 
 Na revisão inspecionada, `DiscImageFile::ReadSync` copia bytes do mapeamento e `HostPathFile` chama o arquivo do host diretamente. Não há limitador de taxa nesse caminho. A classificação usa o dispositivo resolvido pelo Xenia, e não o nome de um link como `game:`.
 
@@ -59,10 +76,10 @@ Na revisão inspecionada, `DiscImageFile::ReadSync` copia bytes do mapeamento e 
 
 ## Teste local
 
-O [teste Python](test_io.py) exige uma pasta privada vigente do Sweet Storage. Atribua o mesmo caminho absoluto recebido a `TEMP`, `TMP` e `TMPDIR`, e forneça o vencimento ISO 8601 da concessão. Para `--snapshot`, copie os dois arquivos originais sob `snapshot/src/xenia` dentro da concessão, mantendo o subdiretório `kernel`. Sem essa opção, o teste extrai e compila apenas o cabeçalho.
+O [teste Python](test_io.py) exige uma pasta privada vigente do Sweet Storage. Atribua o mesmo caminho absoluto recebido a `TEMP`, `TMP` e `TMPDIR`, e forneça o vencimento ISO 8601 da concessão. Para `--snapshot`, copie os três arquivos originais sob `snapshot/src/xenia` dentro da concessão, mantendo a hierarquia de subdiretórios. Sem essa opção, o teste extrai e compila apenas o cabeçalho.
 
 ```powershell
 py -3.11 -B tools/harness/test_io.py --expires $expiresAt --snapshot
 ```
 
-Em 15/12/2026 o teste aplicou o patch integral em cópias com os hashes acima. O g++ 16.1 compilou o [ensaio C++20](io_test.cc) com avisos como erros. Foram verificados a classificação dos dispositivos, as filas, a busca sequencial e não sequencial, a aritmética com o maior pedido de 32 bits, as quatro opções independentes, entradas inválidas, a leitura de volta e a ausência de contadores no bypass. Uma amostra sintética que exigia pelo menos 24375 µs levou 52517 µs neste host Windows. Esse valor inclui o escalonamento local. Não houve compilação integral do emulador nem medição de jogo real.
+Em 16/12/2026 o teste aplicou o patch integral em cópias com os três hashes acima. O g++ compilou o [ensaio C++20](io_test.cc) com avisos como erros. O teste verificou a classificação dos dispositivos, as filas, as buscas sequenciais e não sequenciais, a aritmética com o maior pedido de 32 bits, os cinco multiplicadores, os dois tamanhos de volume, as entradas inválidas e o bypass. A amostra com duas leituras e uma escrita de 10.000 bytes em arquivos privados do host, com conferência dos bytes, exigia pelo menos 30.375 µs e levou 59.210 µs. Esse valor inclui o escalonamento local. A aplicação do patch nas fontes e a compilação do modelo não medem o uso dos controles de mídia pelo jogo emulado.

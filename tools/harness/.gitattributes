@@ -1,3 +1,6 @@
 # Keep patches byte-identical when moving a Windows checkout to a Linux adapter.
 *.patch -text
 *.py text eol=lf
+*.sh text eol=lf
+pause/ffmpeg text eol=lf
+*.inc text eol=lf

@@ -70,11 +70,36 @@ diff --git a/src/xenia/kernel/xfile.cc b/src/xenia/kernel/xfile.cc
      *out_pending = device()->is_io_queued() ||
                     (!allow_buffering_ && buffer_length && !extends_file &&
                      result == X_STATUS_SUCCESS);
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_io_info.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_io_info.cc
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_io_info.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_io_info.cc
+@@ -10,6 +10,7 @@
+ #include "xenia/base/logging.h"
++#include "xenia/kernel/helworks_io.h"
+ #include "xenia/kernel/info/file.h"
+ #include "xenia/kernel/info/volume.h"
+ #include "xenia/kernel/kernel_state.h"
+ #include "xenia/kernel/util/shim_utils.h"
+ #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+@@ -355,8 +356,11 @@
+     case XFileFsSizeInformation: {
+       auto device = file->device();
+       auto info = info_ptr.as<X_FILE_FS_SIZE_INFORMATION*>();
+-      info->total_allocation_units = device->total_allocation_units();
+-      info->available_allocation_units = device->available_allocation_units();
++      const auto size = helworks_io::model().volume(
++          device->mount_path(), device->sectors_per_allocation_unit(), device->bytes_per_sector(),
++          {device->total_allocation_units(), device->available_allocation_units()});
++      info->total_allocation_units = size.total;
++      info->available_allocation_units = size.available;
+       info->sectors_per_allocation_unit = device->sectors_per_allocation_unit();
+       info->bytes_per_sector = device->bytes_per_sector();
+       // TODO(gibbed): sanity check, XCTD userland code seems to require this.
 diff --git a/src/xenia/kernel/helworks_io.h b/src/xenia/kernel/helworks_io.h
 new file mode 100644
 --- /dev/null
 +++ b/src/xenia/kernel/helworks_io.h
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,222 @@
 +// Experimental, process-local host pacing for the Helworks Xenia harness.
 +#pragma once
 +
@@ -109,12 +134,28 @@ new file mode 100644
 +  return Medium::other;
 +}
 +
++struct Volume {
++  uint64_t total, available;
++  bool operator==(const Volume&) const = default;
++};
++
 +struct Config {
 +  bool paced = false;
 +  uint32_t dvd_read = 1, dvd_seek = 1, hdd_read = 1, hdd_write = 1;
 +  uint32_t dvd_bps = 12582912, seek_us = 100000;
 +  uint32_t read_bps = 41943040, write_bps = 33554432;
++  uint32_t hdd_seek = 1, hdd_seek_us = 0;
++  uint32_t dvd_mib = 0, hdd_mib = 0;
 +  std::string run_id;
++
++  Volume volume(Medium medium, uint32_t sectors, uint32_t bytes, Volume host) const {
++    const uint64_t unit = uint64_t(sectors) * bytes;
++    if (!paced || !unit || medium == Medium::other) return host;
++    const auto mib = medium == Medium::dvd ? dvd_mib : hdd_mib;
++    if (!mib) return host;
++    const uint64_t total = (uint64_t(mib) << 20) / unit;
++    return {total, medium == Medium::dvd ? 0 : std::min(total, host.available)};
++  }
 +
 +  static bool number(const char* key, uint32_t& value, uint32_t low = 1,
 +                     uint32_t high = 16) {
@@ -144,6 +185,10 @@ new file mode 100644
 +           number("HELWORKS_DVD_SEEK", dvd_seek) &&
 +           number("HELWORKS_HDD_READ", hdd_read) &&
 +           number("HELWORKS_HDD_WRITE", hdd_write) &&
++           number("HELWORKS_HDD_SEEK", hdd_seek) &&
++           number("HELWORKS_HDD_SEEK_US", hdd_seek_us, 0, 1000000) &&
++           number("HELWORKS_DVD_CAPACITY_MIB", dvd_mib, 0, 65536) &&
++           number("HELWORKS_HDD_CAPACITY_MIB", hdd_mib, 0, 4194304) &&
 +           number("HELWORKS_DVD_READ_BPS", dvd_bps, 65536, 4000000000u) &&
 +           number("HELWORKS_DVD_SEEK_US", seek_us, 0, 1000000) &&
 +           number("HELWORKS_HDD_READ_BPS", read_bps, 65536, 4000000000u) &&
@@ -155,11 +200,12 @@ new file mode 100644
 +        ",\"run_id\":\"" + run_id + "\"";
 +    std::fprintf(stderr,
 +        "HELWORKS_IO {\"platform\":\"x360\",\"io\":{\"dvd_read\":%u,"
-+        "\"dvd_seek\":%u,\"hdd_read\":%u,\"hdd_write\":%u},\"mode\":\"%s\","
++        "\"dvd_seek\":%u,\"hdd_read\":%u,\"hdd_write\":%u,\"hdd_seek\":%u},\"mode\":\"%s\","
++        "\"capacity_mib\":{\"dvd\":%u,\"hdd\":%u},"
 +        "\"clock\":\"host_steady\",\"baseline\":{\"dvd_read_bps\":%u,"
-+        "\"dvd_seek_us\":%u,\"hdd_read_bps\":%u,\"hdd_write_bps\":%u}%s}\n",
-+        dvd_read, dvd_seek, hdd_read, hdd_write, paced ? "paced" : "bypass",
-+        dvd_bps, seek_us, read_bps, write_bps, id.c_str());
++        "\"dvd_seek_us\":%u,\"hdd_read_bps\":%u,\"hdd_write_bps\":%u,\"hdd_seek_us\":%u}%s}\n",
++        dvd_read, dvd_seek, hdd_read, hdd_write, hdd_seek, paced ? "paced" : "bypass",
++        dvd_mib, hdd_mib, dvd_bps, seek_us, read_bps, write_bps, hdd_seek_us, id.c_str());
 +    std::fflush(stderr);
 +  }
 +};
@@ -174,6 +220,9 @@ new file mode 100644
 +  bool positioned = false;
 +  std::string dvd_file;
 +  uint64_t dvd_next = 0;
++  bool hdd_positioned = false;
++  std::string hdd_file;
++  uint64_t hdd_next = 0, hdd_seeks = 0;
 +  uint64_t dvd_bytes = 0, seeks = 0, read_bytes = 0, write_bytes = 0;
 +
 +  Time reserve(const Config& cfg, Medium medium, bool write,
@@ -193,12 +242,22 @@ new file mode 100644
 +      dvd_file = file;
 +      dvd_next = offset + bytes;
 +      dvd_bytes += bytes;
-+    } else if (write) {
-+      rate = uint64_t(cfg.write_bps) * cfg.hdd_write;
-+      write_bytes += bytes;
 +    } else {
-+      rate = uint64_t(cfg.read_bps) * cfg.hdd_read;
-+      read_bytes += bytes;
++      if ((!hdd_positioned && offset != 0) ||
++          (hdd_positioned && (hdd_file != file || hdd_next != offset))) {
++        seek = ceil_div(cfg.hdd_seek_us, cfg.hdd_seek);
++        ++hdd_seeks;
++      }
++      hdd_positioned = true;
++      hdd_file = file;
++      hdd_next = offset + bytes;
++      if (write) {
++        rate = uint64_t(cfg.write_bps) * cfg.hdd_write;
++        write_bytes += bytes;
++      } else {
++        rate = uint64_t(cfg.read_bps) * cfg.hdd_read;
++        read_bytes += bytes;
++      }
 +    }
 +    auto& end = medium == Medium::dvd ? dvd_end : hdd_end;
 +    end = std::max(started, end) + Us(ceil_div(uint64_t(bytes) * 1000000, rate) + seek);
@@ -221,15 +280,19 @@ new file mode 100644
 +    std::fprintf(stderr,
 +        "HELWORKS_IO_STATS {\"platform\":\"x360\",\"run_id\":\"%s\","
 +        "\"dvd_bytes\":%llu,\"dvd_seeks\":%llu,\"hdd_read_bytes\":%llu,"
-+        "\"hdd_write_bytes\":%llu}\n",
++        "\"hdd_write_bytes\":%llu,\"hdd_seeks\":%llu}\n",
 +        config_.run_id.c_str(),
 +        static_cast<unsigned long long>(schedule_.dvd_bytes),
 +        static_cast<unsigned long long>(schedule_.seeks),
 +        static_cast<unsigned long long>(schedule_.read_bytes),
-+        static_cast<unsigned long long>(schedule_.write_bytes));
++        static_cast<unsigned long long>(schedule_.write_bytes),
++        static_cast<unsigned long long>(schedule_.hdd_seeks));
 +  }
 +
 +  bool valid() const { return valid_; }
++  Volume volume(std::string_view mount, uint32_t sectors, uint32_t bytes, Volume host) const {
++    return config_.volume(classify(mount), sectors, bytes, host);
++  }
 +  Time begin() const { return config_.paced ? Clock::now() : Time{}; }
 +
 +  void finish(Time started, std::string_view mount, bool write,
