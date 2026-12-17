@@ -1,0 +1,7 @@
+<Project>
+  <!-- The X360 player loads cooked materials through X360RenderManager3D.
+       The managed raw loader requires exception recovery, unavailable on this guest. -->
+  <ItemGroup Condition="'$(HelEngineNativeRuntime)' == 'true' and '$(MSBuildProjectName)' == 'helengine.shader'">
+    <Compile Remove="assets/ShaderRuntimeMaterialLoader.cs" />
+  </ItemGroup>
+</Project>

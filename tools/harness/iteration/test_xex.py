@@ -5,6 +5,27 @@ import xex
 
 
 class Iteration(unittest.TestCase):
+    def test_code_payload_is_bound_to_real_entities(self):
+        cooked = xex.gameplay.INPUTS / 'pair/A/staged-content/cooked/scenes'
+        code = (cooked / 'diagnostics/harness-code.hasset').read_bytes()
+        menu = (cooked / 'demodiscmainmenu.hasset').read_bytes()
+        xex.check_scene(menu, code)
+        with self.assertRaises(ValueError):
+            xex.check_scene(menu.replace(b'harness-code', b'harness-play'), code)
+        with self.assertRaises(ValueError):
+            xex.check_scene(menu, code.replace(b'Marker', b'Broken'))
+
+    def test_only_deserializer_and_gameplay_move(self):
+        game = ['GeneratedRuntimeHarnessSceneComponentDeserializer.cpp',
+                'HarnessSceneComponent.cpp', 'HarnessState.cpp']
+        fixed = ['Core.cpp', 'runtime/native_string.cpp']
+        manifest = '\n'.join(f'#include "{name}"' for name in fixed + game)
+        self.assertEqual(xex.partition(manifest), (fixed, game))
+        for invalid in (manifest + '\n#include "Core.cpp"', manifest + '\n#define OMIT 1',
+                        manifest.rsplit('\n', 1)[0], manifest + '\n#include "../Other.cpp"'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                xex.partition(invalid)
+
     def test_xex_matches_the_elf_text(self):
         offset = 0x1000
         data = bytearray(offset * 2) + b'code'

@@ -10,6 +10,8 @@
 // Call the out-of-line ABI even on hosts whose compiler supports native atomics.
 extern "C" std::uint64_t GuestFetchAdd8(volatile void*, std::uint64_t, int)
     __asm__("__atomic_fetch_add_8");
+extern "C" bool GuestCompareExchange8(volatile void*, void*, std::uint64_t, int, int)
+    __asm__("__atomic_compare_exchange_8");
 
 static void Require(bool condition, const char* message) {
     if (!condition) {
@@ -31,6 +33,17 @@ static void CheckValuesAndOrders() {
     }
 }
 
+static void CheckCompareExchange() {
+    std::uint64_t counter = UINT64_C(0xffffffff00000007);
+    std::uint64_t expected = 7;
+    Require(!GuestCompareExchange8(&counter, &expected, 9, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE),
+        "compare all bits and report mismatch");
+    Require(expected == counter && counter == UINT64_C(0xffffffff00000007), "publish observed value only on failure");
+    Require(GuestCompareExchange8(&counter, &expected, 9, __ATOMIC_RELEASE, __ATOMIC_RELAXED),
+        "replace exact match");
+    Require(counter == 9 && expected == UINT64_C(0xffffffff00000007), "successful exchange leaves expected intact");
+}
+
 static void CheckConcurrentTickets() {
     constexpr unsigned threadCount = 8;
     constexpr unsigned ticketsPerThread = 20000;
@@ -42,7 +55,13 @@ static void CheckConcurrentTickets() {
     for (unsigned thread = 0; thread < threadCount; ++thread) {
         threads.emplace_back([&, thread] {
             for (unsigned i = 0; i < ticketsPerThread; ++i) {
-                tickets[thread * ticketsPerThread + i] = GuestFetchAdd8(&next, 1, __ATOMIC_RELAXED);
+                std::uint64_t ticket = 0;
+                if (thread % 2 == 0) {
+                    ticket = GuestFetchAdd8(&next, 1, __ATOMIC_RELAXED);
+                } else {
+                    while (!GuestCompareExchange8(&next, &ticket, ticket + 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
+                }
+                tickets[thread * ticketsPerThread + i] = ticket;
                 GuestFetchAdd8(&second, UINT64_C(0x100000001), __ATOMIC_SEQ_CST);
             }
         });
@@ -106,8 +125,9 @@ static void CheckSequentialConsistencyWithOtherAtomics() {
 
 int main() {
     CheckValuesAndOrders();
+    CheckCompareExchange();
     CheckConcurrentTickets();
     CheckReleaseAcquirePublication();
     CheckSequentialConsistencyWithOtherAtomics();
-    std::puts("4/4 atomic64 tests passed (six memory orders, 8 concurrent threads, publication, mixed-atomic seq_cst).");
+    std::puts("5/5 atomic64 tests passed (fetch-add, compare-exchange, 8 concurrent threads, publication, mixed-atomic seq_cst).");
 }

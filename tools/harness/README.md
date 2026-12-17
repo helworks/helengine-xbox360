@@ -8,7 +8,7 @@ O [conversor incremental](iteration/gameplay.py) mantém o processo Roslyn abert
 
 Com `HELWORKS_SWEET_TEMP`, `TEMP`, `TMP`, `TMPDIR` e `DOTNET_CLI_HOME` na mesma reserva privada válida, execute `py -3.11 -B tools/harness/iteration/gameplay.py` na raiz de `helengine-x360`. Dentro de `with session() as build`, cada chamada `build(diretorio)` recebe a pasta das duas classes e retorna o caminho da saída temporária e os milissegundos de conversão. As saídas deixam de existir após a sessão.
 
-Em 16/12/2026 a conversão isolada A/B/A mediu 6.828, 375 e 250 ms. A [prova de vínculo](iteration/README.md) também recompila o C++ em PowerPC, vincula o ELF e empacota o XEX. Com os objetos Release do Demo Disc, as duas edições após o aquecimento levaram 3.167 e 2.970 ms. A verificação independente encontrou apenas duas instruções diferentes em `PresentCode` e confirmou o retorno aos bytes de A. O catálogo Release deste ensaio é anterior à cena Code, portanto esses tempos não incluem execução no Xenia.
+Em 16/12/2026 o [piloto com a cena Code](iteration/README.md#projeto-completo) converteu o C#, compilou o módulo PowerPC, vinculou o ELF e empacotou o XEX. Com o motor preparado, as duas edições após o aquecimento levaram 1.788 e 1.674 ms. A verificação independente conferiu a rota e as seis referências da cena, encontrou apenas duas instruções diferentes em `PresentCode` e confirmou o retorno aos bytes de A. Esses tempos não incluem execução no Xenia.
 
 O [patch](xenia-io.patch) limita a velocidade de conclusão das chamadas de arquivo do código convidado. Serve para comparar cargas da harness com um perfil artificial conhecido. Não acelera o host, não altera os ticks do convidado e não representa uma medição do hardware físico.
 

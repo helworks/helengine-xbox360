@@ -1,4 +1,4 @@
-"""Recompile just the Harness C# units and relink against a verified X360 Release build."""
+"""Recompile just the Harness C# units and relink against an isolated X360 CLI build."""
 import argparse
 from hashlib import sha256
 import json
@@ -20,9 +20,28 @@ import xexcheck
 import xexpack
 
 GUEST = gameplay.REPO / 'src/platform/xenia_guest'
+DESERIALIZER = 'GeneratedRuntimeHarnessSceneComponentDeserializer.cpp'
 HEADER = 'HarnessSceneComponent.hpp'
+PROFILE = Path('b/x360/Debug/debug')
 BASE = 0x82000000
 PRESENT = '_ZN21HarnessSceneComponent11PresentCodeEv'
+
+
+def partition(manifest):
+    """Consume the CLI include order without changing the generated unity file."""
+    suite = {DESERIALIZER, 'HarnessSceneComponent.cpp', 'HarnessState.cpp'}
+    fixed, game = [], []
+    for line in manifest.splitlines():
+        if not line.strip() or line.startswith('//'):
+            continue
+        match = re.fullmatch(r'#include "([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.cpp)"', line)
+        if not match:
+            raise ValueError(f'Unexpected unity member {line[:100]}')
+        name = match[1]
+        (game if name in suite else fixed).append(name)
+    if not fixed or set(game) != suite or len(set(fixed + game)) != len(fixed + game):
+        raise ValueError('Incomplete or duplicate unity members')
+    return fixed, game
 
 
 def match_text(data, address, code):
@@ -43,7 +62,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def stage(root, core, objects):
+def stage(root, core, objects, probe):
     """Snapshot one validated build. Never execute the CLI's cached shell scripts."""
     manifest = json.loads((objects / 'objects.json').read_bytes())
     names = []
@@ -61,20 +80,27 @@ def stage(root, core, objects):
     (root / 'objects.txt').write_text(''.join('objects/' + name + '\n' for name in names), newline='\n')
 
     unity = (core / 'helengine_core_unity.cpp').read_text(encoding='utf-8-sig')
-    archive = objects.parent / 'x360-core/libhelcore.a'
-    if ('HarnessSceneComponent' in unity or
-            digest(archive) != 'c4d883f6897f122ac4f234bac54394b6e65e4b992b6629f91f489cffab1c9be7' or
-            digest(objects / 'objects.json') != 'ce7b3e92a9e1ad9e4b7b4ea8d42606f23d744fb2370083282e717181f0aea70e'):
-        raise ValueError('Unrecognized Release link probe fixture')
-    game = ['HarnessSceneComponent.cpp', 'HarnessState.cpp']
-    lines = ''.join(f'#include "game/{name}"\n' for name in game)
-    (root / 'gameplay.cpp').write_text(lines)
+    if probe:
+        archive = objects.parent / 'x360-core/libhelcore.a'
+        if ('HarnessSceneComponent' in unity or
+                digest(archive) != 'c4d883f6897f122ac4f234bac54394b6e65e4b992b6629f91f489cffab1c9be7' or
+                digest(objects / 'objects.json') != 'ce7b3e92a9e1ad9e4b7b4ea8d42606f23d744fb2370083282e717181f0aea70e'):
+            raise ValueError('Unrecognized Release link probe fixture')
+        fixed, game = [], ['HarnessSceneComponent.cpp', 'HarnessState.cpp']
+    else:
+        fixed, game = partition(unity)
+    for unit, directory, members in [('engine', 'core', fixed), ('gameplay', 'game', game)]:
+        lines = ''.join(f'#include "{directory}/{name}"\n' for name in members)
+        (root / f'{unit}.cpp').write_text(lines)
     with tarfile.open(root / 'source.tar', 'w') as tar:
-        for name in ('gameplay.cpp', 'objects.txt'):
+        for name in ('engine.cpp', 'gameplay.cpp', 'objects.txt'):
             tar.add(root / name, name)
         tar.add(GUEST, 'guest')
         tar.add(core, 'core')
-        tar.add(archive, 'libhelcore.a')
+        if probe:
+            tar.add(archive, 'libhelcore.a')
+        else:
+            tar.add(core / DESERIALIZER, 'game/' + DESERIALIZER)
         for name in names:
             tar.add(objects / name, 'objects/' + name)
 
@@ -144,6 +170,65 @@ def compare_pair(a, b, start, end):
     return changes
 
 
+def check_scene(menu, code):
+    """The script payloads are little endian even inside the big-endian HELC index."""
+    panels = {}
+    for item in menu.split(b'DemoDisc.menu.MenuItemComponent, DemoDisc' + bytes(4))[1:]:
+        size, = struct.unpack_from('<I', item)
+        body = item[4:4+size]
+        action, = struct.unpack_from('<I', body, 8)
+        strings = []
+        offset = 20
+        for skip in (0, 0, 8):
+            offset += skip
+            length, = struct.unpack_from('<I', body, offset)
+            offset += 4
+            strings.append(body[offset:offset+length])
+            offset += length
+        if offset != size:
+            raise ValueError('Unrecognized menu schema')
+        name, panel, target = strings
+        panels.setdefault(panel, (name, action, target))
+    if (panels.get(b'main') != (b'main-scenes', 1, b'scene-select') or
+            panels.get(b'scene-select') != (b'scene-code-iteration', 2, b'harness-code')):
+        raise ValueError('Missing menu route to Code')
+    _, rest = code.split(b'DemoDisc.Harness.HarnessSceneComponent, Harness')
+    if rest[:16] != struct.pack('<II4BI', 1, 43, 2, 1, 32, 32, 8) or rest[36:40] != struct.pack('<I', 6):
+        raise ValueError('Unexpected Code payload or Scenario')
+    for offset, name in zip((16, 21, 26, 31, 40, 46),
+                            (b'Hash', b'Held', b'Marker', b'Released', b'Seen', b'GameUpdates')):
+        valid, identity = struct.unpack_from('<BI', rest, offset)
+        if valid != 1 or code.count(struct.pack('<II', identity, len(name)) + name) != 1:
+            raise ValueError(f'Unresolved Harness reference {name!r}')
+
+
+def check_catalog(data, origin, symbols):
+    """Read the linked scene catalog, then follow the cooked paths in the XEX."""
+    startup = origin + symbols['_ZN12_GLOBAL__N_1L15kStartupSceneIdE'][0]
+    if not data.startswith(b'DemoDiscMainMenu\0', startup):
+        raise ValueError('Incorrect startup scene')
+    menu = b'cooked/scenes/demodiscmainmenu.hasset'
+    code = b'cooked/scenes/diagnostics/harness-code.hasset'
+    table = origin + symbols['_ZN12_GLOBAL__N_1L8kEntriesE'][0]
+    for name, path in ((b'DemoDiscMainMenu', menu), (b'harness-code', code)):
+        key, value = struct.unpack_from('>II', data, table)
+        if not data.startswith(name + b'\0', origin + key) or not data.startswith(path + b'\0', origin + value):
+            raise ValueError('Unexpected scene catalog')
+        table += 8
+    archive = data[origin + symbols['hel_content_archive_start'][0]:origin + symbols['hel_content_archive_end'][0]]
+    magic, version, count, size = struct.unpack_from('>4sIII', archive)
+    if (magic, version, size) != (b'HELC', 1, len(archive)):
+        raise ValueError('Invalid HELC archive')
+    assets = {}
+    for index in range(count):
+        key, length, value, total = struct.unpack_from('>4I', archive, 16 * (1 + index))
+        path = archive[key:key+length]
+        if path in assets or key + length >= size or value + total > size:
+            raise ValueError('Invalid HELC entry')
+        assets[path] = archive[value:value+total]
+    check_scene(assets[menu], assets[code])
+
+
 def inspect_image(folder, *, build=False):
     """Read and verify the artifacts. Only the build path may create an XEX."""
     elf = xexpack.ElfImage((folder / 'game.elf').read_bytes())
@@ -164,8 +249,11 @@ def inspect_image(folder, *, build=False):
     if kind != 'T' or not text['addr'] <= address < end <= text['addr'] + text['size']:
         raise ValueError('PresentCode is outside .text')
     origin = struct.unpack_from('>I', data, 8)[0] - BASE
+    routed = any('GeneratedRuntimeHarnessSceneComponentDeserializer' in name for name in symbols)
+    if routed:
+        check_catalog(data, origin, symbols)
     first, last = origin + address, origin + end
-    return dict(xex=sha256(data).hexdigest(), elf=sha256(elf.data).hexdigest(),
+    return dict(xex=sha256(data).hexdigest(), elf=sha256(elf.data).hexdigest(), routed=routed,
                 gain=native_gain(data[first:last]), presentOffset=first, presentEnd=last)
 
 
@@ -173,7 +261,7 @@ def elapsed(start):
     return round((perf_counter() - start) * 1000)
 
 
-def iterate(root, process):
+def iterate(root, core, process, probe):
     records = []
     with gameplay.session() as build:
         baseline = None
@@ -185,7 +273,7 @@ def iterate(root, process):
                 raise ValueError('Unexpected CodeGain in the C# pair')
             converted, conversion = build(source)
             if baseline is None:
-                baseline = converted
+                baseline = converted if probe else core
             folder = root / f'edit-{index}'
             folder.mkdir()
             for name in gameplay.UNITS:
@@ -203,8 +291,8 @@ def iterate(root, process):
             native_ms = elapsed(native_start)
             pack_start = perf_counter()
             checked = inspect_image(folder, build=True)
-            if checked['gain'] != int(gain):
-                raise ValueError('PowerPC gain differs from C#')
+            if checked['gain'] != int(gain) or checked['routed'] == probe:
+                raise ValueError('Unexpected PowerPC gain or Harness registration')
             record = dict(**checked, variant=variant, conversionMs=conversion, nativeMs=native_ms,
                           packCheckMs=elapsed(pack_start), totalMs=elapsed(start))
             print(json.dumps(record), flush=True)
@@ -219,35 +307,39 @@ def validate_repetition(records):
             raise ValueError(f'{name} did not reproduce A/B/A')
 
 
-def verify(root):
-    """Reopen A/B/A independently of Roslyn, Docker, the packer and result.json."""
-    records = [inspect_image(root / f'edit-{i}') for i in range(3)]
-    validate_repetition(records)
-    changes = compare_pair((root / 'edit-0/game.xex').read_bytes(), (root / 'edit-1/game.xex').read_bytes(),
+def verify(root, *, archived_pair=False):
+    """Reopen the private A/B/A run or the retained A/B pair without using result.json."""
+    folders = [root / name for name in ('A', 'B')] if archived_pair else [root / f'edit-{i}' for i in range(3)]
+    records = [inspect_image(folder) for folder in folders]
+    if not archived_pair:
+        validate_repetition(records)
+    if len({r['routed'] for r in records}) != 1 or (archived_pair and not records[0]['routed']):
+        raise ValueError('Inconsistent or missing Harness catalog')
+    changes = compare_pair((folders[0] / 'game.xex').read_bytes(), (folders[1] / 'game.xex').read_bytes(),
                            records[0]['presentOffset'], records[0]['presentEnd'])
-    print(json.dumps(dict(changedWordOffsets=changes, gains=[r['gain'] for r in records])), flush=True)
+    print(json.dumps(dict(changedWordOffsets=changes, records=records)), flush=True)
     return records, changes
 
 
-def run():
+def run(probe):
     base = gameplay.shared.sweet_root()
-    cache = gameplay.BUILD / 'helengine-x360/cache'
-    profile = 'b/x360/Release/release'
+    cache = gameplay.BUILD / 'helengine-x360/cache' if probe else base / 'c'
+    profile = 'b/x360/Release/release' if probe else PROFILE
     project, = (cache / 'v2').glob(f'*/{profile}')
     core = project / 'generated-core'
     objects, = project.glob('native/*/x360-image-objects')
     root = Path(tempfile.mkdtemp(dir=base, prefix='x360-iteration-'))
     print(root, flush=True)
     started = perf_counter()
-    stage(root, core, objects)
+    stage(root, core, objects, probe)
     with subprocess.Popen(command(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                           env=gameplay.shared.leased_environment(os.environ)) as process:
         process.stdin.reconfigure(newline='\n')
         try:
             expect(process, root, 'ready')
-            setup = dict(linkProbeOnly=True, emulatorRun=False, setupMs=elapsed(started))
+            setup = dict(linkProbeOnly=probe, emulatorRun=False, setupMs=elapsed(started))
             print(json.dumps(setup), flush=True)
-            records = iterate(root, process)
+            records = iterate(root, core, process, probe)
         finally:
             process.stdin.close()
     if process.returncode:
@@ -261,11 +353,14 @@ def run():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--link-probe', action='store_true', help='link with the pinned old Release catalog without Code')
     mode.add_argument('--verify', type=Path, help='independently verify an existing iteration directory')
+    mode.add_argument('--verify-pair', type=Path, help='verify the retained A and B directories with Code')
     args = parser.parse_args()
     if args.verify:
         verify(args.verify)
+    elif args.verify_pair:
+        verify(args.verify_pair, archived_pair=True)
     else:
-        run()
+        run(args.link_probe)
