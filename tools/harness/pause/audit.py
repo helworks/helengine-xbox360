@@ -110,11 +110,14 @@ def binding(root, report, master):
 
 
 def review(root, pin, capture_pin):
+    return review_master(root, pin, capture_pin, continuous.inspect_master(root))
+
+
+def review_master(root, pin, capture_pin, master):
     check(continuous.digest(root / "diagnostic.json") == pin and
           continuous.digest(root / "capture.json") == capture_pin, "receipt pin")
     report = json.loads((root / "diagnostic.json").read_bytes())
     check(report["stopped"] is True and report["diagnostic"] == "stable", "unfinished diagnostic")
-    master = continuous.inspect_master(root)
     timing = cadence(master["grabs"], master["packets"], master["bound"] - master["origin"])
     events, counts, commands = binding(root, report, master)
     windows = []

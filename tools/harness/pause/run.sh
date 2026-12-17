@@ -19,6 +19,11 @@ df -Pk "$out" | awk 'END {exit ($4 < 33554432)}'
 mode=$1
 budget=${X360_POLL_BUDGET:-0}
 flush=${X360_FLUSH_RAM:-0}
+policy=${X360_POLICY_SHA256:-}
+if [[ -n "$policy" ]]; then
+    [[ "$policy" =~ ^[0-9a-f]{64}$ && "$mode" == measure && "$budget" == 2 && "$flush" == 1 && "${X360_RESERVE_CPU6:-0}" == 1 ]]
+    echo "$policy  $tools/policy-v1.json" | sha256sum --strict -c -
+fi
 [[ "$flush" =~ ^[01]$ ]]
 [[ "$budget" == 0 || "$budget" =~ ^[12]$ && "$mode" != admit ]]
 result=""
@@ -60,6 +65,7 @@ mkdir "$trial"
 echo "$trial"
 docker run --rm --init --pull=never --network=none --name "x360-$(basename "$trial")" -e MODE="$mode" \
     "${code_args[@]}" \
+    -e X360_POLICY_SHA256="$policy" \
     -e X360_POLL_BUDGET="$budget" -e X360_FLUSH_RAM="$flush" -e BUILD_SHA="$result" -e CAPTURE_CPU="$capture" \
     --cpus="$quota" --cpuset-cpus="$cores" \
     --memory=6g --memory-swap=6g --pids-limit=1024 --shm-size=4g \

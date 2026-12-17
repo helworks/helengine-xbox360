@@ -139,6 +139,54 @@ A releitura das 24 amostras de RAM conferiu 12 GiB, 196.608 blocos e 72 lotes in
 | `memory-review.json` | `30dfd7e0ae18dd3b1b5cc753b38b8f40e598feb28dcb53b46ded187bdc0d3fa3` |
 | `video-review.json` | `898cfd8f7613a26f13f1e4eac823a705d3eab747b1225fee8a76a3e794087ba0` |
 
+## Qualificação de Pause
+
+O [contrato de execução única](../../../../docs/cpu-tracing-frames-20261207/SPRINT.md) exige a linha do tempo de toda a partida. Os quatro `tap` do diagnóstico anterior informam as durações em quadros, sem o instante exato de cada soltura. A qualificação usa uma partida nova. O Xenia anuncia `set_input` na porta zero. Uma lista vazia solta o botão. O roteiro registra as oito transições e confere o estado do controle antes e depois de cada avanço.
+
+A [política](policy-v1.json) fixa 52 verificações. São as 48 verificações de Pause usadas no PS3, mais a recusa de Step em execução em cada fase e os comandos de navegação explícitos. Valem os limites originais de vídeo do Xbox 360, com corte de 250 ms em cada borda. As fases são início do jogo após o primeiro swap, menu e Cube Test. A observação de PC cobre uma instrução PowerPC executada pela thread principal antes da última troca de imagem. São conferidos o opcode, a instrução seguinte, o efeito no registrador e a progressão das passagens. A prova não determina o PC exato no instante de pausa.
+
+Antes de gravar, acrescente `policy-v1.json`, `test_flush.py` e `clips.py` ao manifesto da segunda variante. O hash da política deve ser o previamente revisado. O lançamento aborta se houver divergência. No servidor privado, use uma pasta de revisão separada com os scripts de Pause, a política e as cópias conferidas de `proof-run.mjs` e `make-proof-timelines.mjs` da wiki. A saída é uma pasta nova ao lado da pasta da partida. As duas passagens conferem as amostras físicas, o vídeo, os comandos e a identidade do jogo diretamente no diário de execução.
+
+```bash
+export X360_POLL_BUDGET=2 X360_RESERVE_CPU6=1 X360_FLUSH_RAM=1
+export X360_POLICY_SHA256=b586650e3e0e92f323e13dc096d9d63b005e00b334c36e54d906cf8a60590cc7
+bash run.sh measure "$BUILD" "$RESULT_SHA256"
+python3 -B "$REVIEW/qualify.py" "$TRIAL" "$OUT" "$X360_POLICY_SHA256" "$DIAGNOSTIC_SHA256" "$CAPTURE_SHA256"
+python3 -B "$REVIEW/qualify.py" "$TRIAL" "$OUT" "$X360_POLICY_SHA256" "$DIAGNOSTIC_SHA256" "$CAPTURE_SHA256" --review
+```
+
+O [revisor](qualify.py) usa os carimbos monotônicos de cada pedido e resposta. As notas de `g_frames` marcam as leituras dos quatro bytes do jogo. O evento de cada critério identifica a chamada que fornece a evidência. A revisão de pixels e a conferência de memória ocorrem depois da gravação. As respostas completas, os blocos de RAM, o master e os documentos de `bundle` permanecem privados. Apenas os cinco arquivos em `player` seguem para revisão de publicação.
+
+### Resultado de 17/12/2026 UTC
+
+A partida `measure-7c290336-b90f-4bb6-954c-81358862cd7a` começou em 16/12 às 23h56 em Brasília. A política foi conferida antes da abertura às 02h55 UTC. Os validadores da wiki retornaram `singleRun=true`, `policyValidated=true`, `fullApproval=true` e nenhum erro nas duas passagens. A segunda reproduziu integralmente a saída da primeira. As 52 verificações passaram na mesma geração `launch-01ma0ywkh536pnx4jsdaqh9qxz`. O diagnóstico de coleta permanece com `qualification=false`. A aprovação é emitida pelo verificador externo sobre o conjunto completo.
+
+Foram 1.352 chamadas e 144 eventos. Em cada uma das 24 amostras o auditor recompôs os 1.997.620 bytes de código a partir da VM e conferiu os quatro bytes de `g_frames`. Releu também 196.608 blocos de RAM física e os 72 lotes de controle. A gravação teve 17.376 pacotes nos 17.376 intervalos previstos, 661 imagens distintas e atraso máximo de 4,005 ms nas 17.201 capturas avaliadas. Cada pausa manteve uma imagem única. Nenhuma delas se repetiu na janela seguinte de movimento.
+
+| Fase | Quadros antes, durante e depois da pausa | Capturas em pausa | Capturas em movimento | Mudanças em movimento | Primeira mudança |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Início do jogo | 2 → 20 → 62 | 2.122 | 141 | 15 | 200,271 ms |
+| Menu | 62 → 78 → 132 | 2.014 | 140 | 16 | 145,958 ms |
+| Cube Test | 672 → 693 → 752 | 2.041 | 127 | 25 | 92,170 ms |
+
+O recorte do intervalo de 273,570 a 283,737 s tem 610 quadros e 59 mudanças alinhadas nos dois codecs. Os tempos de apresentação vêm do master, com média de 59,998 capturas por segundo. O jogo emulado roda abaixo da velocidade do console. Os indicadores de FPS no canto são do próprio jogo. A gravação mostra o Cube Test pausado, a retomada, o segundo comando de retomada em movimento e a pausa final. Os cinco arquivos sanitizados estão em `builds/helengine-x360/x360/harness/proof-7c290336-b90f-4bb6-954c-81358862cd7a/player`. A pasta privada `proof-7c290336-b90f-4bb6-954c-81358862cd7a/bundle` e os registros das duas passagens em `review-policy-1` ficam no servidor.
+
+| Arquivo | SHA-256 |
+| --- | --- |
+| `tools-20261216-policy-1/preflight.sha256` | `c7c61767fbd99a913f77bf631677cd539a4ce3aac960cd1f3edad37e9dcc5703` |
+| `tools-20261216-policy-1/manifest.sha256` | `db83830f71c0186f1e5555816796ae7302af5824b1febacf9c3790bfa722647a` |
+| `review-policy-1/manifest.sha256` | `4d3e93c0dbc6bbb58ee221c7ea2877a16cbc7021c07d57f7fc10b627239b4990` |
+| `diagnostic.json` | `8d2cf86585f479c18fa4d05c4e9bbb01d7804e3fbd76ad25252de29e5572287e` |
+| `capture.json` | `b817cd483115fa44b84a173f00ee6c829102bc78bbe96371558f74e4d8812ec1` |
+| `master.mkv` | `fa831ec92576b4b2985c113fe83288d3a35a58e88454043a677f1d37607a6083` |
+| `bundle/run-timeline.json` | `d369bc8242b4ca55f45b000b9176cb84f94e9a3ee4be9177c6d15f0016390e4d` |
+| `bundle/receipt-full.json` | `54aedd0c1bb03e40577f9ef1e93f39837b7a1148775dbe4f963364208e4cc2c5` |
+| `player/receipt.json` | `c78d3a99781dd52fefb4cc0d44898610c1487c0f659555215bd2f6737c711f1c` |
+| `player/manifest.json` | `6f6ef37c01178b12921da6675e08079c57993cc906024424f256700d6fc06bec` |
+| `player/timeline.json` | `31cb5eeb102752859b2bcc29335b0edc7a1aa86a197605f48463fd111fa52822` |
+| `player/clip.mp4` | `0e15bbc157f8ba80d9c0f088088474d62a581e2546296156c4108ab304afcabb` |
+| `player/clip-h264.mp4` | `f5d3d5a19ba8959b5599372f6fbbefd7238f71e6e97195bf449e2e147b4c295c` |
+
 ## Execução privada da cena Code
 
 O [ensaio Code](CODE.md) usa o mesmo agendador com pontos de observação próprios. Os XEX com rota pelo menu são os da [iteração C#](../iteration/README.md). A execução não altera o Demo Disc de referência nem qualifica a prova de Pause.

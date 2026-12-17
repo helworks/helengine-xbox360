@@ -106,6 +106,15 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None, 
     fields(admission.read_registers(call, 0), 0, False)
     _, _, menu = full_reference(private.TITLE)
     samples = report["samples"] = []
+    policy = os.environ.get("X360_POLICY_SHA256")
+    if policy:
+        from pathlib import Path
+        raw = Path("/harness/policy-v1.json").read_bytes()
+        pins = json.loads(raw)["pins"]
+        require(full and sha256(raw).hexdigest() == policy and
+                report["result"] == pins["buildSha256"] and report["binary"] == pins["emulatorSha256"]
+                and report["pins"]["xex"] == pins["contentSha256"], "qualification pins")
+        report["policySha256"] = policy
     if os.environ.get("X360_FLUSH_RAM") == "1":
         report["ramPolicy"] = "fdatasync+POSIX_FADV_DONTNEED"
 
@@ -233,6 +242,23 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None, 
         observe("menu", 60)
         frame = 60
     for button, after in [("down", 12), ("up", 12), ("a", 120), ("a", 18)]:
+        if policy:
+            for held, count in (([button], 12), ([], after)):
+                state = call("status", {})
+                admission.check_status(state, launch, frame)
+                response = call("debug", dict(operation="set_input", arguments=dict(port=0, buttons=held),
+                                                known_capability_revision=state["capability_revision"]))
+                expected = {"a": 1, "up": 16, "down": 32}[button] if held else 0
+                require(response["applied_buttons"] == held and int(response["applied_mask"], 16) == expected,
+                        "input acknowledgement")
+                for delta in (0, count):
+                    if delta:
+                        frame += delta
+                        advance(delta, frame)
+                    observed = call("status", {})
+                    admission.check_status(observed, launch, frame)
+                    require(observed["input_override"]["pressed_mask"] == expected, "button drift")
+            continue
         response = call("tap", dict(buttons=[button], press_frames=12, after_frames=after))
         require(response["tapped"] == [button] and response["press_frames"] == 12 and
                 response["after_frames"] == after and response["state"] == "frozen", "input")
