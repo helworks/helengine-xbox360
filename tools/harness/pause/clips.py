@@ -42,7 +42,8 @@ def window(root, pts):
 
 
 def image_means(args):
-    data = subprocess.check_output([*args, "-fps_mode", "passthrough", "-an", "-f", "rawvideo",
+    data = subprocess.check_output([*args, "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
+                                    "-an", "-f", "rawvideo",
                                     "-pix_fmt", "gray", "-"])
     length = 320*180
     check(len(data) % length == 0, "partial decoded frame")
@@ -64,11 +65,11 @@ def compare(reference, clip, changes):
     return len(modified)
 
 
-def produce(root, out):
+def produce(root, out, select=window):
     master = root / "master.mkv"
     check(continuous.digest(master) == read(root, "capture.json")["files"]["master.mkv"], "master digest")
     _, pts = probe(master)
-    start, end, origin = window(root, pts)
+    start, end, origin = select(root, pts)
     selected = [p-start for p in pts if start <= p < end]
     out.mkdir()
     command = ["ffmpeg", "-v", "error", "-nostdin", "-n", "-threads", "2"]

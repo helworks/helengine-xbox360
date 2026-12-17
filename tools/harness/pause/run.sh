@@ -21,8 +21,15 @@ budget=${X360_POLL_BUDGET:-0}
 flush=${X360_FLUSH_RAM:-0}
 policy=${X360_POLICY_SHA256:-}
 if [[ -n "$policy" ]]; then
-    [[ "$policy" =~ ^[0-9a-f]{64}$ && "$mode" == measure && "$budget" == 2 && "$flush" == 1 && "${X360_RESERVE_CPU6:-0}" == 1 ]]
-    echo "$policy  $tools/policy-v1.json" | sha256sum --strict -c -
+    [[ "$policy" =~ ^[0-9a-f]{64}$ && "$budget" == 2 && "$flush" == 1 && "${X360_RESERVE_CPU6:-0}" == 1 ]]
+    case "$mode" in
+        measure) file=policy-v1.json ;;
+        framesproof) file=policy-frames.json ;;
+        *) exit 64 ;;
+    esac
+    echo "$policy  $tools/$file" | sha256sum --strict -c -
+elif [[ "$mode" == framesproof ]]; then
+    exit 64
 fi
 [[ "$flush" =~ ^[01]$ ]]
 [[ "$budget" == 0 || "$budget" =~ ^[12]$ && "$mode" != admit ]]
@@ -31,7 +38,7 @@ cores=2,3
 quota=2
 capture=2
 code_args=()
-if [[ ( "$mode" == measure || "$mode" == frames ) && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
+if [[ ( "$mode" == measure || "$mode" == frames || "$mode" == framesproof ) && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
     exec 7<"$root/build/.emucap-linux-slots/3.lock"
     flock -n 7 || exit 75
     cores=2,3,6
@@ -43,7 +50,7 @@ case "$mode" in
   test) src="$trial"; mount_flags=",readonly" ;;
   build) src="$trial"; mount_flags="" ;;
   admit) src="$old/build-Dv26ceU5"; mount_flags=",readonly" ;;
-  verify|frames|measure|codebuild|code)
+  verify|frames|measure|framesproof|codebuild|code)
     if [[ "$mode" == code ]]; then
         [[ $# == 4 && $2 =~ ^codebuild-[0-9a-f-]{36}$ && $4 =~ ^[AB]$ ]]
         pair="$out/code-input-20261216-db67"
@@ -113,6 +120,8 @@ elif [[ "$mode" == build || "$mode" == codebuild ]]; then
     sha256sum "$trial"/jit-private/{result.json,xenia_canary}
 elif [[ "$mode" == code ]]; then
     sha256sum "$trial/diagnostic.json"
+elif [[ "$mode" == framesproof ]]; then
+    sha256sum "$trial"/{proof,capture}.json
 else
     sha256sum "$trial"/{diagnostic,capture}.json
 fi

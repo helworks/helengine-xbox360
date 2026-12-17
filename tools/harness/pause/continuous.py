@@ -135,8 +135,11 @@ def media(path):
     check([s[k] for k in ('codec_name','width','height','pix_fmt','time_base')]==
           ['h264',1280,745,'gbrp','1/1000'],'unexpected master stream')
     pts = [int(p['pts'])*1000000 for p in data['packets']]
+    # Keep the Matroska clock when feeding the byte comparison. A nominal
+    # 1/60 output clock can round two distinct grabs onto the same rawvideo DTS.
     command = ['ffmpeg','-v','error','-xerror','-nostdin','-threads','2',
-               '-i',str(path),'-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo','-']
+               '-i',str(path),'-pix_fmt','rgb24','-fps_mode','passthrough',
+               '-enc_time_base','1:1000','-f','rawvideo','-']
     with sp.Popen(command, stdout=sp.PIPE) as decoder:
         rgb = hash_rgb(decoder.stdout, 1280*745*3)
         check(decoder.wait() == 0, 'RGB decoder failed')

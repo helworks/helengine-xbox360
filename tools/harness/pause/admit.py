@@ -47,6 +47,11 @@ def main():
 
         private.a.started = observe
         try:
+            if os.environ["MODE"] == "framesproof":
+                import capture_frames
+                private.Mcp = guarded_client
+                capture_frames.collect(recorder, started, CONTROL, SERVER_SHA)
+                return
             digest = RESULT
             if os.environ["MODE"] in ("verify", "frames", "measure"):
                 import phases

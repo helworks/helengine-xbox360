@@ -80,7 +80,7 @@ def navigation(rows, phases):
     check(not commands and current == phases[2]["start"], "scene frame")
 
 
-def vm(rows, samples, policy):
+def vm(rows, samples, policy, expected=24):
     marks, chunk, raw = [], bytearray(), None
     n = policy["limits"]["codeBytes"]
     for r in rows:
@@ -114,7 +114,7 @@ def vm(rows, samples, policy):
                   len(s["registers"]) == policy["limits"]["registers"], "CPU and VM stops")
             marks.append((raw, r))
             raw = None
-    check(len(marks) == len(samples) == 24 and not chunk and raw is None, "physical sample count")
+    check(len(marks) == len(samples) == expected and not chunk and raw is None, "physical sample count")
     return marks
 
 

@@ -1,0 +1,111 @@
+{
+  "id": "x360-xenia-frames-v1",
+  "platform": "x360",
+  "feature": "frameStep",
+  "requiredChecks": [
+    "launch.pinned_process",
+    "launch.first_frame",
+    "branches.same_origin",
+    "branches.additivity",
+    "boot.identity.code",
+    "boot.identity.pc",
+    "boot.identity.counter",
+    "boot.step1.exact_and_frozen",
+    "boot.step2.exact_and_frozen",
+    "boot.step10.exact_and_frozen",
+    "boot.step60.exact_and_frozen",
+    "boot.entry",
+    "boot.step_resume_and_running_refusal",
+    "boot.coverage_complete",
+    "menu.identity.code",
+    "menu.identity.pc",
+    "menu.identity.counter",
+    "menu.step1.exact_and_frozen",
+    "menu.step2.exact_and_frozen",
+    "menu.step10.exact_and_frozen",
+    "menu.step60.exact_and_frozen",
+    "menu.entry",
+    "menu.step_resume_and_running_refusal",
+    "menu.coverage_complete",
+    "scene.identity.code",
+    "scene.identity.pc",
+    "scene.identity.counter",
+    "scene.step1.exact_and_frozen",
+    "scene.step2.exact_and_frozen",
+    "scene.step10.exact_and_frozen",
+    "scene.step60.exact_and_frozen",
+    "scene.entry",
+    "scene.step_resume_and_running_refusal",
+    "scene.coverage_complete",
+    "scene.step600.exact_and_frozen",
+    "scene.step600.motion",
+    "scene.refusals",
+    "scene.a_navigation",
+    "navigation.explicit_inputs",
+    "scene.visible_steps",
+    "cleanup.stop"
+  ],
+  "identity": [
+    {
+      "phase": "boot",
+      "code": "boot.identity.code",
+      "pc": "boot.identity.pc",
+      "counter": "boot.identity.counter"
+    },
+    {
+      "phase": "menu",
+      "code": "menu.identity.code",
+      "pc": "menu.identity.pc",
+      "counter": "menu.identity.counter"
+    },
+    {
+      "phase": "scene",
+      "code": "scene.identity.code",
+      "pc": "scene.identity.pc",
+      "counter": "scene.identity.counter"
+    }
+  ],
+  "pins": {
+    "emulatorSha256": "45cd5a9515924c7481ccb2fdd4cda754fffbcd689804abca165af77931d428b5",
+    "serverSha256": "bb48f9356051053ed62dfbd3e130f15ef10da59c7774f4b97d544cfbcb9d6465",
+    "contentSha256": "e63b390111bd44cbecf702938ffb3cedcfd9611fdb0fc5b824114d7695e302a4",
+    "codeSha256": "e1bfe56dcdfba6e2d691c8ba3b12e4f51ccc380cbbe27c47607e3c14aa8d6381",
+    "buildSha256": "0c090723c78274b87c4d8ca5f307b9cc8a0baa6640adfd08e3f5fed097fc34d0",
+    "captureRuleSha256": "ada5b4c4e3bf89df585047b930ada87fa9e0f2ea8c31ae9d31d387d3ccb8a2fa"
+  },
+  "branches": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+  ],
+  "entryFrames": [
+    11,
+    125,
+    600
+  ],
+  "sampleCounts": [
+    2,
+    2,
+    2,
+    43
+  ],
+  "invalidCounts": [
+    0,
+    -1,
+    1000000000
+  ],
+  "limits": {
+    "physicalBytes": 536870912,
+    "registers": 56,
+    "codeBytes": 1997620,
+    "minIntervalMs": 1000,
+    "freeProgress": 15,
+    "visualHoldMs": 550,
+    "edgeMs": 200,
+    "minSteady": 16,
+    "longGrabs": 90,
+    "longDistinct": 10
+  },
+  "pc": "PowerPC instruction executed by the main thread before the last swap. Require the observed instruction, successor, register effect and frame. Use hel_core_draw at boot and menu, CubeTestSceneComponent::Update in the scene."
+}
