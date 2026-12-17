@@ -1,0 +1,81 @@
+{
+  "qualification": false,
+  "variant": "A",
+  "xex": "db67bd1d8ce54c6235f7d36bdc994af8c995c7615b720eae345d064b57841c20",
+  "binary": "cb7c4612401edca286cf80f50236e80a21ec0bcd89f33ff44f575e5d8d2f7c36",
+  "diagnostic": "6596845c5ced81e2f6ef592d9271fbee7bea2176e93c1fb639dc5d32619422b4",
+  "trace": "ff4048c68e346511cb3c697835f7298851afcfa6ad2d818dff7ee0cc1f481f93",
+  "calls": "71d50e480ceb0308b4df5e00f50ed3bc3f8a33246e808f63b6783390cc34a482",
+  "images": [
+    "cccbb31b6ac1229d0b9a0feb0db8dac462f8f3abbde5ef1990d30c3c6e3003da",
+    "48ccca13af2a8c3c55aff1b2b653e0ee4306d0d6953881427266907d9e402adc",
+    "afadd55e10164ecf90ccec9e21df051f917b0edb4e5cc0c095e8cfff13cac6a3"
+  ],
+  "swaps": 361,
+  "packets": 27123,
+  "words": 480956,
+  "draws": 10196,
+  "indices": 1562670,
+  "samples": [
+    {
+      "swap": 60,
+      "packets": 80,
+      "words": 1437,
+      "draws": 29,
+      "indices": 3714,
+      "indexed": 27,
+      "primitives": {
+        "8": 2,
+        "4": 27
+      },
+      "opcodes": {
+        "34": 29,
+        "43": 22,
+        "45": 27,
+        "88": 1,
+        "100": 1
+      },
+      "draw_sequence": "2b9fbfc908c39e19a0f85734b93774922d27616ce35dbc3347c6ec82b04f9605"
+    },
+    {
+      "swap": 360,
+      "packets": 26,
+      "words": 544,
+      "draws": 10,
+      "indices": 678,
+      "indexed": 8,
+      "primitives": {
+        "8": 2,
+        "4": 8
+      },
+      "opcodes": {
+        "34": 10,
+        "43": 6,
+        "45": 8,
+        "88": 1,
+        "100": 1
+      },
+      "draw_sequence": "1d0ac81d9b274d9b8a61014e0056ba8f52591542fd19a77c97156ee5735e096e"
+    },
+    {
+      "swap": 361,
+      "packets": 26,
+      "words": 544,
+      "draws": 10,
+      "indices": 678,
+      "indexed": 8,
+      "primitives": {
+        "8": 2,
+        "4": 8
+      },
+      "opcodes": {
+        "34": 10,
+        "43": 6,
+        "45": 8,
+        "88": 1,
+        "100": 1
+      },
+      "draw_sequence": "1d0ac81d9b274d9b8a61014e0056ba8f52591542fd19a77c97156ee5735e096e"
+    }
+  ]
+}

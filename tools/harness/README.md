@@ -2,6 +2,10 @@
 
 O [ensaio de Pause](pause/README.md) fica separado do modelo de mídia. O executável com os observadores PowerPC conserva os dispositivos originais do Xenia.
 
+O [replay do controle](replay/README.md) permite repetir, bifurcar e buscar
+pontos da cena Code. O [tracer de GPU](gpu/README.md) registra pacotes PM4 e
+desenhos por quadro com uma compilação isolada do Xenia.
+
 ## Iteração C# do Harness
 
 O [conversor incremental](iteration/gameplay.py) mantém o processo Roslyn aberto para as duas classes C# do Harness. Usa o trabalhador compartilhado de `helengine-ps1`, as referências gerenciadas e as fontes A/B comuns em `builds/helengine-xbox/xbox/harness`. Escolhe `--platform x360`, ordem big-endian e o perfil de C++ da [definição da plataforma](../../builder/Xbox360PlatformDefinitionFactory.cs), incluindo ponteiros de quatro bytes, `X360RuntimeProvider.hpp`, `X360Math.hpp` e exceções desativadas. A camada nativa do Xbox original não participa.
