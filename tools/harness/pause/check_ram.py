@@ -12,6 +12,8 @@ BUILDS = {
     BINARY: "89e0b016418776dddac5bf539a862dde85e8c671159c884e6a6cbda5af487f49",
     "14f4f424ace3304c046bb2b1bcea1f0a2cf6d2f0cd5458ac4c3240ea078c9a1a":
         "bb8b3cc7151ace0882e83a27573eb2ab46c486bc282ea071dd45bea70eebac36",
+    "45cd5a9515924c7481ccb2fdd4cda754fffbcd689804abca165af77931d428b5":
+        "0c090723c78274b87c4d8ca5f307b9cc8a0baa6640adfd08e3f5fed097fc34d0",
 }
 DRAW = dict(pc=0x8201B2FC, word=0x3FE0842A, next=0x8201B300, successor=0x3BFF33C4,
             result=0xFFFFFFFF842A0000, valid=1)

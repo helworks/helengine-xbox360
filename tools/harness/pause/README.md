@@ -23,13 +23,15 @@ O contêiner não tem rede, áudio, entrada física ou ligação ao desktop. A t
 
 A opção `X360_POLL_BUDGET=1` seleciona uma compilação privada do agendador. O JIT continua consultando o agendador a cada instrução PowerPC. O dono do turno pode descontar uma instrução por operação atômica enquanto houver saldo antes do próximo prazo ou fim do turno. Toda aquisição do mutex recolhe o saldo, soma ao relógio apenas as instruções executadas e atualiza o turno. Isso inclui as leituras de estado e o retorno das esperas. A seção crítica do host, as publicações de I/O e a troca de turno mantêm o caminho original. A alteração fica no diretório da compilação. O executável compartilhado e os fontes originais permanecem intactos.
 
-Para reproduzir, inclua também `budget.py`, `budget.inc` e `test_scheduler.inc` na pasta privada. O comando `test` compara os estados e a ordem dos eventos entre as duas implementações, com prazos, contador de turno, outra thread e seção crítica. O plano identifica pelo SHA-256 as dependências do Ninja e as 42 unidades que incluem o cabeçalho. O lançador verifica o cabeçalho gerado e o caminho em cada arquivo de dependências antes de iniciar o jogo.
+A opção `X360_POLL_BUDGET=2` inclui o mesmo mecanismo e consulta o saldo no código x86-64 que o JIT gera para cada instrução. Uma função de inteiros com a convenção `preserve_all` do Clang recebe o agendador por argumento. A rotina gerada preserva flags, RAX, RDI e R11. Somente quando a consulta falha é preciso salvar também os vetores e chamar a rotina de escalonamento completa.
+
+Para reproduzir, inclua também `budget.py`, `budget.inc`, `probe_budget.inc` e `test_scheduler.inc` na pasta privada. O comando `test` compara os estados e a ordem dos eventos entre as duas implementações, com prazos, contador de turno, outra thread e seção crítica. O plano identifica pelo SHA-256 as dependências do Ninja e as 42 unidades que incluem o cabeçalho. O lançador verifica o cabeçalho gerado e o caminho em cada arquivo de dependências antes de iniciar o jogo.
 
 ```bash
-sha256sum run.sh admit.py ffmpeg build_observer.py draw.inc physical.inc phases.py continuous.py surface.py budget.py budget.inc test_scheduler.inc > manifest.sha256
+sha256sum run.sh admit.py ffmpeg build_observer.py draw.inc physical.inc phases.py continuous.py surface.py budget.py budget.inc test_scheduler.inc probe_budget.inc > manifest.sha256
+export X360_POLL_BUDGET=2 X360_RESERVE_CPU6=1
 bash run.sh test
-X360_POLL_BUDGET=1 bash run.sh build
-export X360_RESERVE_CPU6=1 X360_POLL_BUDGET=1
+bash run.sh build
 bash run.sh frames "$BUILD" "$RESULT_SHA256"
 bash run.sh measure "$BUILD" "$RESULT_SHA256"
 ```
@@ -87,3 +89,56 @@ O teste `test-f11729f4-2a98-4be5-aa28-4539b42eee0c` reproduziu a mesma sequênci
 | FrameStep `master.mkv` | `522dd405795d2b7caa9a4a95af8b3c575f4af0075797b974d3e4fc1fb7ae9433` |
 | FrameStep `memory-review.json` | `af5e33b001865c7697d8e18f0d7f61e961b68d2fd18b37ed8a4377868d11a0f0` |
 | FrameStep `video-review.json` | `f15f2fae9c620d4dbc6f661e64b5ee58a1b55f119bf8d4e85d92f2b1005c7f54` |
+
+Com a primeira variante, `measure-0eff3102-8c6f-41ba-87f9-47f3163da33f` passou na revisão das 24 amostras de RAM, 196.608 blocos e 72 leituras independentes. B1 registrou 18.937 pacotes com atraso máximo de 4,676 ms. As primeiras mudanças visuais após a retomada vieram em 286,835 ms, 255,413 ms e 133,915 ms. A janela da inicialização falhou por duas capturas idênticas à imagem congelada. No menu, a primeira captura após o corte de 250 ms já era diferente. O Cube Test também passou. Os arquivos `diagnostic.json` e `capture.json` têm SHA-256 `883018479d691a6e461d2ddddae591b2c6059ecf0872082f311e30e51cb9d3e2` e `18730db6d71e02a5209cdfc06c979f6da63a3a35fbf00b203986c0f31d3406c8`.
+
+## Segunda variante do JIT
+
+Em `frames-47b5bb66-a6a0-48fe-957c-baed7c03d604` o trecho F6 a F56 levou 7,589 s, ante 12,312 s na primeira variante. A partida voltou a repetir os controles. A revisão de RAM conferiu 147.456 blocos e 54 lotes. A de vídeo conferiu 11.464 intervalos com 524 imagens distintas, 11.277 capturas avaliadas e atraso máximo de 5,970 ms. As nove paradas tiveram uma única imagem em 204 a 786 capturas cada.
+
+| Arquivo ou resultado | SHA-256 |
+| --- | --- |
+| Manifesto de compilação e FrameStep em `tools-20261216-thunk-1` | `1ee421cb98be3f720e97999b49fc0daeb5b0fc410b0cc7963cc5d52001a85b5f` |
+| `build-4d29fb2c-ab8e-4646-a131-e9092f9b36f4/jit-private/result.json` | `0c090723c78274b87c4d8ca5f307b9cc8a0baa6640adfd08e3f5fed097fc34d0` |
+| Executável privado | `45cd5a9515924c7481ccb2fdd4cda754fffbcd689804abca165af77931d428b5` |
+| Manifesto da revisão em `audit-20261216-thunk-1` | `df3363ca80fec5617591cb9d797825ba08d92c1a7735a1f3022a016e5191e369` |
+| FrameStep `diagnostic.json` | `d9ace23c7d9d4cc6f1e47f55ce810166385b508017c19d6ef55e0eed8664f0f2` |
+| FrameStep `capture.json` | `6094c36e9585fbb3fb0f064e71eaebee04239fc3657a14d6566dc17c355d01b7` |
+| FrameStep `master.mkv` | `ab2848b40e32b5804eedc7c7371e1dc254270c69d1e16f288c30a647498dd4eb` |
+| FrameStep `memory-review.json` | `cc204d75d9bbf646e1835919ea4ea6bc149845a2615739af1f2c31e01b5c0c97` |
+| FrameStep `video-review.json` | `41f6a12f304429b56af0736fec183cbd190d71629baa8b5b9521614a707cda22` |
+
+A primeira partida de Pause, `measure-128491ae-1a67-46bd-9264-67a244952937`, excedeu os 10 s de admissão do PID. Na segunda, `measure-f1e06131-cbfe-4fa2-a31d-10a4cf2610c3`, as primeiras mudanças ocorreram em 170,062 ms, 168,542 ms e 82,231 ms. Houve seis atrasos B1. A janela do Cube Test teve apenas 84 capturas, pois o jogo atingiu os 15 quadros de progresso em menos de dois segundos de movimento. A partir desse ensaio o roteiro mantém a execução por no mínimo 2,5 s antes da segunda retomada, além de exigir os 15 quadros. A auditoria mantém os cortes de 250 ms, o mínimo de 90 capturas e os limites de B1.
+
+Em `measure-8fb32990-40c5-43b0-a05b-23016c1a014f`, as três janelas visuais passaram com 185, 178 e 126 capturas em movimento e latências de 213,186 ms, 191,505 ms e 101,271 ms. As 24 amostras passaram na revisão de RAM. A partida falhou em B1. Os 30 atrasos ocorreram durante a exportação de RAM da oitava amostra e o maior foi de 208,326 ms.
+
+Para testar a persistência no volume da partida, inclua `test_flush.py` no manifesto e use `X360_FLUSH_RAM=1` tanto no comando `test` quanto no `measure`. Depois de ler e validar cada arquivo de RAM, o processo chama `fdatasync` e solicita ao Linux a liberação de suas páginas de cache com `POSIX_FADV_DONTNEED`. A auditoria independente continua relendo os 512 MiB de cada amostra no HDD.
+
+## Pause com persistência de RAM
+
+O ensaio `test-e075c1c0-fc38-4c76-bbb8-b0c93cb03ff6` reproduziu a sequência de eventos do agendador e o hash de 1 MiB após a sincronização e releitura do arquivo no volume da partida. Em seguida, `measure-328fe4ee-8f59-420f-bf34-1b75c2398fd8` usou a segunda variante do JIT, gravador na CPU 6 e `X360_FLUSH_RAM=1`. O diagnóstico registrou a política `fdatasync+POSIX_FADV_DONTNEED`.
+
+A revisão conferiu 1.325 chamadas e 17.617 pacotes em 17.617 intervalos, com 659 imagens distintas. As 17.432 capturas avaliadas passaram em B1 com atraso máximo de 5,174 ms. Cada pausa manteve uma única imagem. Nenhuma das três janelas de movimento repetiu a imagem da pausa. A primeira mudança é medida a partir da conclusão de Resume, antes de aplicar os cortes de borda.
+
+| Fase | Quadros antes, durante e depois da pausa | Capturas em pausa | Capturas em movimento | Mudanças em movimento | Primeira mudança |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Inicialização | 2 → 19 → 63 | 2.126 | 162 | 17 | 157,624 ms |
+| Menu | 63 → 81 → 129 | 2.099 | 141 | 16 | 151,084 ms |
+| Cube Test | 669 → 689 → 753 | 2.082 | 125 | 25 | 90,706 ms |
+
+A releitura das 24 amostras de RAM conferiu 12 GiB, 196.608 blocos e 72 lotes independentes do MCP. Esta partida passou nas revisões de RAM, cadência e janelas visuais. Os resultados permanecem privados com `qualification=false`.
+
+| Arquivo ou resultado | SHA-256 |
+| --- | --- |
+| `tools-20261216-flush-1/manifest.sha256` | `bec7f0b892e1adbf64c234e7d18fb5d70843b7df63b2b7eb72d3b8717bcd1b82` |
+| Eventos do teste do agendador | `e060e062bdabc9fe63bda1c36135f48aeff8337bb7b780e01182257c89f9e50f` |
+| Releitura de 1 MiB | `fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83` |
+| `diagnostic.json` | `a7ec76ab1cc638a4502358b429250e5be5f0f8096655b4728d40d541111c188b` |
+| `capture.json` | `71263ad09e1b26d3e9085d06248e809c7a6977fdda265206c7784177a16a49e5` |
+| `master.mkv` | `6f898bf80e9e1806cc4fd746611eff3a6b8ee5f23df0a015a105304ce127670c` |
+| `memory-review.json` | `30dfd7e0ae18dd3b1b5cc753b38b8f40e598feb28dcb53b46ded187bdc0d3fa3` |
+| `video-review.json` | `898cfd8f7613a26f13f1e4eac823a705d3eab747b1225fee8a76a3e794087ba0` |
+
+## Execução privada da cena Code
+
+O [ensaio Code](CODE.md) usa o mesmo agendador com pontos de observação próprios. Os XEX com rota pelo menu são os da [iteração C#](../iteration/README.md). A execução não altera o Demo Disc de referência nem qualifica a prova de Pause.

@@ -18,11 +18,14 @@ flock -n 9 && flock -n 8 || exit 75
 df -Pk "$out" | awk 'END {exit ($4 < 33554432)}'
 mode=$1
 budget=${X360_POLL_BUDGET:-0}
-[[ "$budget" == 0 || "$budget" == 1 && "$mode" != admit ]]
+flush=${X360_FLUSH_RAM:-0}
+[[ "$flush" =~ ^[01]$ ]]
+[[ "$budget" == 0 || "$budget" =~ ^[12]$ && "$mode" != admit ]]
 result=""
 cores=2,3
 quota=2
 capture=2
+code_args=()
 if [[ ( "$mode" == measure || "$mode" == frames ) && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
     exec 7<"$root/build/.emucap-linux-slots/3.lock"
     flock -n 7 || exit 75
@@ -35,8 +38,17 @@ case "$mode" in
   test) src="$trial"; mount_flags=",readonly" ;;
   build) src="$trial"; mount_flags="" ;;
   admit) src="$old/build-Dv26ceU5"; mount_flags=",readonly" ;;
-  verify|frames|measure)
-    [[ $# == 3 && $2 =~ ^build-[0-9a-f-]{36}$ && $3 =~ ^[0-9a-f]{64}$ ]]
+  verify|frames|measure|codebuild|code)
+    if [[ "$mode" == code ]]; then
+        [[ $# == 4 && $2 =~ ^codebuild-[0-9a-f-]{36}$ && $4 =~ ^[AB]$ ]]
+        pair="$out/code-input-20261216-db67"
+        [[ "$(realpath -e "$pair")" == "$pair" ]]
+        (cd "$pair"; echo 'a27f60730af7b2ea1f2a1fb47184a2d77c6670848e45fa2db5d893f2eca58dd5  SHA256SUMS' | sha256sum -c -; sha256sum --strict -c SHA256SUMS)
+        code_args=(--mount "type=bind,src=$pair,dst=/pair,readonly" -e VARIANT="$4")
+    else
+        [[ $# == 3 && $2 =~ ^build-[0-9a-f-]{36}$ ]]
+    fi
+    [[ $3 =~ ^[0-9a-f]{64}$ ]]
     src="$out/$2"
     [[ "$(realpath -e "$src")" == "$src" ]]
     mount_flags=",readonly"
@@ -47,7 +59,9 @@ esac
 mkdir "$trial"
 echo "$trial"
 docker run --rm --init --pull=never --network=none --name "x360-$(basename "$trial")" -e MODE="$mode" \
-    -e X360_POLL_BUDGET="$budget" -e BUILD_SHA="$result" -e CAPTURE_CPU="$capture" --cpus="$quota" --cpuset-cpus="$cores" \
+    "${code_args[@]}" \
+    -e X360_POLL_BUDGET="$budget" -e X360_FLUSH_RAM="$flush" -e BUILD_SHA="$result" -e CAPTURE_CPU="$capture" \
+    --cpus="$quota" --cpuset-cpus="$cores" \
     --memory=6g --memory-swap=6g --pids-limit=1024 --shm-size=4g \
     --user "$(id -u):$(id -g)" --label helworks.emucap=true \
     --tmpfs /capture:rw,nosuid,nodev,noexec,size=1536m,mode=0700,uid="$(id -u)",gid="$(id -g)" \
@@ -63,7 +77,13 @@ docker run --rm --init --pull=never --network=none --name "x360-$(basename "$tri
         umask 077
         mkdir /trial/home
         export PYTHONPATH=/opt/helworks/private/x360/tools
+        if [[ "$MODE" == codebuild ]]; then
+            exec nice -n 19 python3 -B -u /harness/code_build.py
+        fi
         if [[ "$MODE" == test ]]; then
+            if [[ "$X360_FLUSH_RAM" == 1 ]]; then
+                nice -n 19 python3 -B -u /harness/test_flush.py
+            fi
             cd /tmp
             exec nice -n 19 python3 -B -u /harness/budget.py
         fi
@@ -76,12 +96,17 @@ docker run --rm --init --pull=never --network=none --name "x360-$(basename "$tri
         test -s display
         export DISPLAY=":$(head -1 display)"
         export PATH=/harness:$PATH
+        if [[ "$MODE" == code ]]; then
+            exec nice -n 19 python3 -B -u /harness/code_run.py
+        fi
         exec python3 -B -u /harness/admit.py
     ' > "$trial/launch.log" 2>&1 || { tail -c 1300 "$trial/launch.log"; exit 1; }
 if [[ "$mode" == test ]]; then
-    tail -1 "$trial/launch.log"
-elif [[ "$mode" == build ]]; then
+    cat "$trial/launch.log"
+elif [[ "$mode" == build || "$mode" == codebuild ]]; then
     sha256sum "$trial"/jit-private/{result.json,xenia_canary}
+elif [[ "$mode" == code ]]; then
+    sha256sum "$trial/diagnostic.json"
 else
     sha256sum "$trial"/{diagnostic,capture}.json
 fi

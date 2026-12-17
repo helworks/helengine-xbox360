@@ -13,7 +13,7 @@ SERVER_SHA = "bb48f9356051053ed62dfbd3e130f15ef10da59c7774f4b97d544cfbcb9d6465"
 
 
 def main():
-    if os.environ.get("X360_POLL_BUDGET") == "1":
+    if os.environ.get("X360_POLL_BUDGET") in ("1", "2"):
         import budget
         budget.install()
         budget.verify_header(private.JIT)

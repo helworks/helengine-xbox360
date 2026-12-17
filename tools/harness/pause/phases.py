@@ -1,6 +1,7 @@
 """Verify all game markers, CPU fields, clocks, stopped RAM and title bytes at each check."""
 from hashlib import sha256
 import json
+import os
 import time
 
 import private
@@ -38,6 +39,12 @@ def fields(bank, frame, scene):
     return primary
 
 
+def flush_export(stream):
+    """Persist this validated sample and release its cached pages before the next export."""
+    os.fdatasync(stream.fileno())
+    os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
 def validate_export(path, meta, frame, serial, chunks):
     require(meta.keys() == {"frame", "serial", "bytes", "digest"} and
             all(type(x) is int for x in meta.values()) and meta["bytes"] == RAM and
@@ -46,13 +53,16 @@ def validate_export(path, meta, frame, serial, chunks):
     require(path.stat().st_size == RAM and not path.is_symlink(), "RAM size")
     whole = sha256()
     blocks = []
-    with path.open("rb") as stream:
+    flush = os.environ.get("X360_FLUSH_RAM") == "1"
+    with path.open("r+b" if flush else "rb") as stream:
         for offset in range(0, RAM, CHUNK):
             raw = stream.read(CHUNK)
             require(len(raw) == CHUNK and raw == chunks.get(offset, raw), "RAM content")
             whole.update(raw)
             blocks.append(sha256(raw).hexdigest())
         require(not stream.read(1), "trailing RAM")
+        if flush:
+            flush_export(stream)
     return whole.hexdigest(), blocks
 
 
@@ -96,6 +106,8 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None, 
     fields(admission.read_registers(call, 0), 0, False)
     _, _, menu = full_reference(private.TITLE)
     samples = report["samples"] = []
+    if os.environ.get("X360_FLUSH_RAM") == "1":
+        report["ramPolicy"] = "fdatasync+POSIX_FADV_DONTNEED"
 
     def observe(phase, frame):
         admission.check_status(call("status", {}), launch, frame)
@@ -144,11 +156,23 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None, 
 
         def resume(inspect=False):
             reply = guard("resume", {})
+            resumed = time.monotonic()
             require(reply["state"] == "running" and reply["status"] == "completed", "resume")
             if inspect:
                 time.sleep(0.5)
                 surface_read("running")
-            return guard("status", {})["frame"]
+            running = guard("status", {})["frame"]
+            # Fifteen guest frames can finish in less than the two seconds
+            # required for 90 real grabs and two quarter-second edge trims.
+            # Keep running after the original progress check. Record every grab.
+            if inspect:
+                remaining = 2.5 - (time.monotonic() - resumed)
+                if remaining > 0:
+                    time.sleep(remaining)
+                    state = guard("status", {})
+                    require(state["state"] == "running" and state["frame"] >= running, "short resume")
+                    running = state["frame"]
+            return running
 
         def freeze(minimum):
             ack = call("pause", {})

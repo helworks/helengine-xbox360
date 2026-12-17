@@ -33,8 +33,10 @@ def render(sequence, application):
 
 
 if __name__ == "__main__":
-    if os.environ.get("X360_POLL_BUDGET") == "1":
+    instrument.render = render
+    if os.environ.get("X360_POLL_BUDGET") in ("1", "2"):
         import budget
         budget.install()
-    instrument.render = render
-    private.build()
+        budget.build(private)
+    else:
+        private.build()
