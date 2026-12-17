@@ -115,6 +115,17 @@ class Recorder:
             json.dump(doc,f,sort_keys=True)
 
 
+def hash_rgb(stream, size):
+    """One digest per packet. Reuse only after comparing every byte of the RGB frame."""
+    rgb = []
+    previous = None
+    while frame := stream.read(size):
+        check(len(frame) == size, 'partial RGB frame')
+        rgb.append(rgb[-1] if previous == frame else hashlib.sha256(frame).hexdigest())
+        previous = frame
+    return rgb
+
+
 def media(path):
     """/// Independently count video packets and hash every decoded RGB24 image in display order."""
     data = json.loads(sp.check_output(['ffprobe','-v','error','-show_streams','-show_packets',
@@ -124,10 +135,11 @@ def media(path):
     check([s[k] for k in ('codec_name','width','height','pix_fmt','time_base')]==
           ['h264',1280,745,'gbrp','1/1000'],'unexpected master stream')
     pts = [int(p['pts'])*1000000 for p in data['packets']]
-    hashes = sp.check_output(['ffmpeg','-v','error','-xerror','-nostdin','-threads','2',
-                              '-i',str(path),'-pix_fmt','rgb24','-fps_mode','passthrough',
-                              '-f','framehash','-hash','sha256','-'],text=True)
-    rgb = [line.split(',')[-1].strip() for line in hashes.splitlines() if line and not line.startswith('#')]
+    command = ['ffmpeg','-v','error','-xerror','-nostdin','-threads','2',
+               '-i',str(path),'-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo','-']
+    with sp.Popen(command, stdout=sp.PIPE) as decoder:
+        rgb = hash_rgb(decoder.stdout, 1280*745*3)
+        check(decoder.wait() == 0, 'RGB decoder failed')
     check(len(rgb)==len(pts) and all(re.fullmatch('[0-9a-f]{64}',v) for v in rgb),'decoder count')
     return pts,rgb
 

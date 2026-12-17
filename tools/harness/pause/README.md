@@ -19,6 +19,23 @@ X360_RESERVE_CPU6=1 bash run.sh measure "$BUILD" "$RESULT_SHA256"
 
 O contêiner não tem rede, áudio, entrada física ou ligação ao desktop. A tela Xvfb privada mede 1280×745, incluindo 25 linhas de menu do Xenia. O gravador inicia antes do lançamento, confere o proprietário do socket e vincula a janela ao PID verificado. O master usa libx264rgb sem perdas e conserva os tempos de captura. A gravação vai para memória no contêiner. Ao final o coletor transfere os arquivos ao HDD e confere o SHA-256. Cada execução tem diretório exclusivo. O limite é de 6 GiB e o Xenia roda com nice 19. O lançador usa os slots 1 e rec-1. Por padrão o gravador ocupa CPU 2 e o jogo CPU 3. A opção de CPU 6 exige o slot 3 adicional, mantém o jogo nas CPUs 2 e 3 e isola Xvfb e FFmpeg na CPU 6.
 
+## Consultas ao agendador e FrameStep
+
+A opção `X360_POLL_BUDGET=1` seleciona uma compilação privada do agendador. O JIT continua consultando o agendador a cada instrução PowerPC. O dono do turno pode descontar uma instrução por operação atômica enquanto houver saldo antes do próximo prazo ou fim do turno. Toda aquisição do mutex recolhe o saldo, soma ao relógio apenas as instruções executadas e atualiza o turno. Isso inclui as leituras de estado e o retorno das esperas. A seção crítica do host, as publicações de I/O e a troca de turno mantêm o caminho original. A alteração fica no diretório da compilação. O executável compartilhado e os fontes originais permanecem intactos.
+
+Para reproduzir, inclua também `budget.py`, `budget.inc` e `test_scheduler.inc` na pasta privada. O comando `test` compara os estados e a ordem dos eventos entre as duas implementações, com prazos, contador de turno, outra thread e seção crítica. O plano identifica pelo SHA-256 as dependências do Ninja e as 42 unidades que incluem o cabeçalho. O lançador verifica o cabeçalho gerado e o caminho em cada arquivo de dependências antes de iniciar o jogo.
+
+```bash
+sha256sum run.sh admit.py ffmpeg build_observer.py draw.inc physical.inc phases.py continuous.py surface.py budget.py budget.inc test_scheduler.inc > manifest.sha256
+bash run.sh test
+X360_POLL_BUDGET=1 bash run.sh build
+export X360_RESERVE_CPU6=1 X360_POLL_BUDGET=1
+bash run.sh frames "$BUILD" "$RESULT_SHA256"
+bash run.sh measure "$BUILD" "$RESULT_SHA256"
+```
+
+O modo `frames` usa uma única partida fria. Em cada uma das três fases mede um passo de um quadro e outro de três. As nove paradas são F2, F3, F6, F56, F57, F60, F596, F597 e F600. Cada parada exige duas leituras completas de RAM e CPU separadas por pelo menos um segundo. Em F2, F60 e F600 os hashes de RAM e dos 56 campos de estado devem reproduzir a referência `verify-f466bbf3`. O revisor de vídeo verifica ao menos 60 capturas estáveis por parada, sem contar os 250 ms de cada borda. As quatro entradas do controle começam em F60. O caminho de Pause continua em outra partida, com instantes livres de parada.
+
 ## O que é observado
 
 - [build_observer.py](build_observer.py) produz duas unidades novas de Xenia pelo plano legado. A versão privada acrescenta o par de instruções PowerPC de `hel_core_draw+8` e o resultado em r31 ao observador de `CubeTestSceneComponent::Update`. A testemunha é uma instrução observada entre dois pontos de execução. Ela não informa o PC instantâneo da parada.
@@ -51,3 +68,22 @@ Para revisão de vídeo use FFmpeg e ffprobe disponíveis no PATH da máquina de
 | `master.mkv` | `50dcfe3cfc0388abbc490eb4fcf6d6c1955a9cdc6982530cb617d5a6f3e9f3e3` |
 | `clip.mp4` | `168556fe772234e2104743fb50f664b96dc5324ec7be88783149134114731cbb` |
 | `clip-h264.mp4` | `9b4d5b2be00a294f077f9895179bddf7ac8aa8cc3906cd7ee8b98a3206a1373f` |
+
+## Revisão do agendador em 16/12/2026
+
+Fixar `LP_NUM_THREADS=2` em `measure-10b57f61-78ff-4c01-9e82-483a8ccbcd74` manteve a primeira troca de imagem da inicialização e do menu acima de 250 ms. Houve um atraso de 8,747 ms em B1. Os testes seguintes mantiveram a configuração padrão do renderizador.
+
+O teste `test-f11729f4-2a98-4be5-aa28-4539b42eee0c` reproduziu a mesma sequência de estados e eventos do agendador original. Na partida `frames-64902707-c159-4ad1-bb25-4e16b211e2f4`, as 912 chamadas passaram pelo revisor. As 18 amostras de 512 MiB cobriram 147.456 blocos e 54 leituras independentes do MCP. O jogo repetiu os três controles de RAM e CPU. Em 15.427 capturas houve 524 imagens distintas e atraso máximo de 5,155 ms entre as 15.237 avaliadas. Cada uma das nove paradas teve uma imagem única em janelas de 207 a 481 capturas. A revisão RGB usa SHA-256 de quadros completos com reaproveitamento apenas após comparar todos os bytes. Os 360 hashes de um trecho de controle coincidiram com os do FFmpeg.
+
+| Arquivo ou resultado | SHA-256 |
+| --- | --- |
+| Manifesto da compilação em `tools-20261216-scheduler-1` | `dc94155045e978ac3012b1010285eeca24231cc5b20d25d69d3f4491e32df375` |
+| `build-ad4062a2-ff21-4550-bd75-31339968f2ef/jit-private/result.json` | `bb8b3cc7151ace0882e83a27573eb2ab46c486bc282ea071dd45bea70eebac36` |
+| Executável privado | `14f4f424ace3304c046bb2b1bcea1f0a2cf6d2f0cd5458ac4c3240ea078c9a1a` |
+| Manifesto de execução em `tools-20261216-scheduler-2` | `83d680f216748d65284f755d745f6a7375734175bb1d8352712e4e7723523a25` |
+| Manifesto da revisão em `audit-20261216-scheduler-1` | `c6aafbe81cb8e0504f0fa4604f03fa5944622f89eb5ba9e9d0a4e1f97b36ed21` |
+| FrameStep `diagnostic.json` | `f562a656825bb372b67c9f83cdc2bff969341a38e3204309a6eaea9ca36941ed` |
+| FrameStep `capture.json` | `7743fc3f47edb0d2bdc333ab3e9e907fd32851b9c18bcae932a3ced572444549` |
+| FrameStep `master.mkv` | `522dd405795d2b7caa9a4a95af8b3c575f4af0075797b974d3e4fc1fb7ae9433` |
+| FrameStep `memory-review.json` | `af5e33b001865c7697d8e18f0d7f61e961b68d2fd18b37ed8a4377868d11a0f0` |
+| FrameStep `video-review.json` | `f15f2fae9c620d4dbc6f661e64b5ee58a1b55f119bf8d4e85d92f2b1005c7f54` |

@@ -17,11 +17,13 @@ exec 8<"$root/build/.emucap-linux-slots/rec-1.lock"
 flock -n 9 && flock -n 8 || exit 75
 df -Pk "$out" | awk 'END {exit ($4 < 33554432)}'
 mode=$1
+budget=${X360_POLL_BUDGET:-0}
+[[ "$budget" == 0 || "$budget" == 1 && "$mode" != admit ]]
 result=""
 cores=2,3
 quota=2
 capture=2
-if [[ "$mode" == measure && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
+if [[ ( "$mode" == measure || "$mode" == frames ) && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
     exec 7<"$root/build/.emucap-linux-slots/3.lock"
     flock -n 7 || exit 75
     cores=2,3,6
@@ -30,9 +32,10 @@ if [[ "$mode" == measure && "${X360_RESERVE_CPU6:-0}" == 1 ]]; then
 fi
 trial="$out/$mode-$(cat /proc/sys/kernel/random/uuid)"
 case "$mode" in
+  test) src="$trial"; mount_flags=",readonly" ;;
   build) src="$trial"; mount_flags="" ;;
   admit) src="$old/build-Dv26ceU5"; mount_flags=",readonly" ;;
-  verify|measure)
+  verify|frames|measure)
     [[ $# == 3 && $2 =~ ^build-[0-9a-f-]{36}$ && $3 =~ ^[0-9a-f]{64}$ ]]
     src="$out/$2"
     [[ "$(realpath -e "$src")" == "$src" ]]
@@ -44,7 +47,7 @@ esac
 mkdir "$trial"
 echo "$trial"
 docker run --rm --init --pull=never --network=none --name "x360-$(basename "$trial")" -e MODE="$mode" \
-    -e BUILD_SHA="$result" -e CAPTURE_CPU="$capture" --cpus="$quota" --cpuset-cpus="$cores" \
+    -e X360_POLL_BUDGET="$budget" -e BUILD_SHA="$result" -e CAPTURE_CPU="$capture" --cpus="$quota" --cpuset-cpus="$cores" \
     --memory=6g --memory-swap=6g --pids-limit=1024 --shm-size=4g \
     --user "$(id -u):$(id -g)" --label helworks.emucap=true \
     --tmpfs /capture:rw,nosuid,nodev,noexec,size=1536m,mode=0700,uid="$(id -u)",gid="$(id -g)" \
@@ -60,6 +63,10 @@ docker run --rm --init --pull=never --network=none --name "x360-$(basename "$tri
         umask 077
         mkdir /trial/home
         export PYTHONPATH=/opt/helworks/private/x360/tools
+        if [[ "$MODE" == test ]]; then
+            cd /tmp
+            exec nice -n 19 python3 -B -u /harness/budget.py
+        fi
         if [[ "$MODE" == build ]]; then
             exec nice -n 19 python3 -B -u /harness/build_observer.py
         fi
@@ -71,7 +78,9 @@ docker run --rm --init --pull=never --network=none --name "x360-$(basename "$tri
         export PATH=/harness:$PATH
         exec python3 -B -u /harness/admit.py
     ' > "$trial/launch.log" 2>&1 || { tail -c 1300 "$trial/launch.log"; exit 1; }
-if [[ "$mode" == build ]]; then
+if [[ "$mode" == test ]]; then
+    tail -1 "$trial/launch.log"
+elif [[ "$mode" == build ]]; then
     sha256sum "$trial"/jit-private/{result.json,xenia_canary}
 else
     sha256sum "$trial"/{diagnostic,capture}.json

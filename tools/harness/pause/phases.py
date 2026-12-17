@@ -10,6 +10,14 @@ from full_disc import full_reference
 
 DRAW = {"valid", "pc", "word", "next", "successor", "frame", "hits", "thread", "result"}
 F600_RAM = "0b91d445624e3c9a9b1bc73eb9860cf3ab6d4e425875fe3adb84ff8465df6d29"
+# Physical RAM and all 56 register fields in verify-f466bbf3, same XEX and input route.
+CONTROLS = {
+    2: ("3549231aa0bd67147f1770b8dfad0e175708bb185755889f889fccb8ec09a5c7",
+        "d6dd0b348aeb17b9652b8e82bc82fe88aac39923a016cc25faaecf9525f46857"),
+    60: ("8a5eab8bf6a763d1333864635ebae2182a160813622e0f5e35c7086844294f7f",
+         "7642a77df815dc64d2bbcd82970979710a503e2bc91996f52b101b7dba0222ce"),
+    600: (F600_RAM, "e984485ec6eba925f383ece142fcbca041ad102b65903184cb9fffcb622e9a9b"),
+}
 
 
 def fields(bank, frame, scene):
@@ -77,7 +85,7 @@ def export(call, launch, frame, serial, root, bank):
     return dict(epoch=epoch, main=digest, physicalBytes=RAM, export=meta)
 
 
-def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None):
+def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None, frames=False):
     """Preserve a deterministic control route as well as a separate scored route."""
     call = guard.call
     root = private.WORK / "samples"
@@ -106,6 +114,23 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None):
         require(result["status"] == "completed" and result["state"] == "frozen" and
                 result["frame_before"] == frame-count and result["unit"] == "frames" and
                 result["requested"] == result["completed"] == count and result["frame"] == frame, "step")
+
+    def step_series(phase, previous, targets):
+        prior = None
+        for target in targets:
+            advance(target - previous, target)
+            first = observe(phase, target)
+            time.sleep(1.01)
+            consistent(first, observe(phase, target))
+            if target in CONTROLS:
+                cpu = sha256(json.dumps(first["registers"], sort_keys=True).encode()).hexdigest()
+                require((first["main"], cpu) == CONTROLS[target], f"control drift F{target}")
+            if prior:
+                require(first["epoch"] != prior["epoch"] and first["main"] != prior["main"] and
+                        first["registers"]["cpu.observed.ticks"] > prior["registers"]["cpu.observed.ticks"]
+                        and first["registers"]["thread.id"] == prior["registers"]["thread.id"], "step progress")
+            previous, prior = target, first
+        return prior
 
     def cycle(phase, frame):
         def surface_read(kind):
@@ -166,13 +191,18 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None):
                                                     stopped_ns=frozen, resume_ns=thaw, second_ns=second))
         return last
 
-    advance(2, 2)
+    if not frames:
+        advance(2, 2)
     if full:
         frame = cycle("boot", 2)
         if frame < 60:
             advance(60-frame, 60)
             frame = 60
         frame = cycle("menu", frame)
+    elif frames:
+        step_series("boot", 0, (2, 3, 6))
+        step_series("menu", 6, (56, 57, 60))
+        frame = 60
     else:
         observe("boot", 2)
         advance(58, 60)
@@ -189,6 +219,13 @@ def run(guard, launch, ref, scene, baseline, report, full=False, recorder=None):
         cycle("scene", frame + 330)
         require(len(samples) == 24 and len(guard.windows) == 9, "incomplete cycles")
         report.update(diagnostic="stable", qualification=False, physicalScan=True)
+        return
+    if frames:
+        last = step_series("scene", frame, (596, 597, 600))
+        primary = fields(last["registers"], 600, True)
+        controls.compare_reference(dict(last, registers=primary), baseline)
+        require(len(samples) == 18 and not guard.windows, "step coverage")
+        report.update(diagnostic="stable", qualification=False, physicalScan=True, frameSteps=True)
         return
     advance(330, 600)
     first = observe("scene", 600)

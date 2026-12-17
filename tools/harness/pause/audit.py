@@ -36,12 +36,43 @@ def pictures(master, start, end):
     return [master["rgb"][i] for i in indices]
 
 
+def first_change(master, start, end, frozen):
+    """Report the first different capture after Resume, including the unscored edges."""
+    return next((t + master["origin"] - start
+                 for t, image in zip(master["grabs"], master["rgb"])
+                 if start <= t + master["origin"] < end and image not in frozen), None)
+
+
+def step_windows(master, samples, commands):
+    """Check each step response and its plateau up to the next mutating request."""
+    targets = (2, 3, 6, 56, 57, 60, 596, 597, 600)
+    steps = [(row, after) for row, after in zip(commands, commands[1:]) if row["name"] == "step"]
+    check(len(samples) == 2*len(targets) and len(steps) == len(targets), "step coverage")
+    windows = []
+    previous = 0
+    for i, (frame, (row, after)) in enumerate(zip(targets, steps)):
+        if frame == 596:
+            previous += 210  # four taps after F60, same timing as the control
+        count = frame - previous
+        result = row["result"]
+        check(row["failed"] is False and row["args"] == {"count": count} and
+              result["frame"] == frame and result["frame_before"] == previous and
+              result["unit"] == "frames" and result["requested"] == result["completed"] == count and
+              result["status"] == "completed" and result["state"] == "frozen", "step reply")
+        check(all(s["frame"] == s["game"] == frame for s in samples[i*2:i*2+2]), "step sample")
+        still = pictures(master, row["end_ns"], after["start_ns"])
+        windows.append(dict(frame=frame, count=count, grabs=len(still), images=len(set(still)),
+                            passed=len(still) >= 60 and len(set(still)) == 1))
+        previous = frame
+    return windows
+
+
 def binding(root, report, master):
     launch = report["launch"]
     calls = root / "calls.jsonl"
     check(continuous.digest(calls) == report["callsSha256"], "journal checksum")
     previous = launch_count = stop_count = 0
-    events, counts = [], Counter()
+    events, commands, counts = [], [], Counter()
     with calls.open("rb") as stream:
         for i, line in enumerate(stream, 1):
             row = json.loads(line)
@@ -49,6 +80,8 @@ def binding(root, report, master):
             check(row["i"] == i and previous <= row["start_ns"] <= row["end_ns"], "call order")
             previous = row["end_ns"]
             counts[name] += 1
+            if name in ("step", "tap", "pause", "resume", "stop"):
+                commands.append(row)
             if failed:
                 check(name == "step" and row["args"] == {"count": 1}
                       and "not_frozen" in json.dumps(result), "unplanned rejection")
@@ -73,7 +106,7 @@ def binding(root, report, master):
                       ("running" if name == "resume" else "frozen"), "nonterminal response")
                 events.append(row)
     check(launch_count == stop_count == 1 and name == "stop", "lifetime")
-    return events, counts
+    return events, counts, commands
 
 
 def review(root, pin, capture_pin):
@@ -83,8 +116,13 @@ def review(root, pin, capture_pin):
     check(report["stopped"] is True and report["diagnostic"] == "stable", "unfinished diagnostic")
     master = continuous.inspect_master(root)
     timing = cadence(master["grabs"], master["packets"], master["bound"] - master["origin"])
-    events, counts = binding(root, report, master)
+    events, counts, commands = binding(root, report, master)
     windows = []
+    if "frameSteps" in report:
+        check(not events and counts["rejected"] == 0 and counts["tap"] == 4 and
+              [r["name"] for r in commands] == ["step"]*6 + ["tap"]*4 + ["step"]*3 + ["stop"],
+              "step commands")
+        windows = step_windows(master, report["samples"], commands)
     if "phases" in report:
         check([p["phase"] for p in report["phases"]] == ["boot", "menu", "scene"]
               and counts["rejected"] == 3 and len(events) == 18, "phase count")
@@ -107,6 +145,8 @@ def review(root, pin, capture_pin):
             shared = set(paused).intersection(running)
             lead = next((j for j, image in enumerate(running) if image not in shared), len(running))
             windows.append(dict(phase=phase["phase"], frozen=len(paused), running=len(running),
+                                firstChangeNs=first_change(master, resume["end_ns"], second["start_ns"],
+                                                           set(paused)),
                                 staticImages=len(set(paused)), motionImages=len(set(running)), changes=changes,
                                 sameAsPausedAtStart=lead, returnedToPaused=any(pic in shared for pic in running[lead:]),
                                 passed=(len(paused) >= 240 and len(set(paused)) == 1 and len(running) >= 90

@@ -8,6 +8,11 @@ CHUNK = 65536
 RAM = 512 << 20
 XEX = "e63b390111bd44cbecf702938ffb3cedcfd9611fdb0fc5b824114d7695e302a4"
 BINARY = "51a482dbc841753012386c9bc769e5bd8659ce8e3e3255c7c902026fa9d7d6f5"
+BUILDS = {
+    BINARY: "89e0b016418776dddac5bf539a862dde85e8c671159c884e6a6cbda5af487f49",
+    "14f4f424ace3304c046bb2b1bcea1f0a2cf6d2f0cd5458ac4c3240ea078c9a1a":
+        "bb8b3cc7151ace0882e83a27573eb2ab46c486bc282ea071dd45bea70eebac36",
+}
 DRAW = dict(pc=0x8201B2FC, word=0x3FE0842A, next=0x8201B300, successor=0x3BFF33C4,
             result=0xFFFFFFFF842A0000, valid=1)
 CUBE = dict(pc=0x82032858, word=0x3D20842A, next=0x8203285C, successor=0xC1630028,
@@ -82,17 +87,35 @@ def verify_sample(root, serial, sample, anchors):
         check(not stream.read(1) and aggregate.hexdigest() == sample["main"], "aggregate")
 
 
+def verify_steps(samples):
+    prior = None
+    for i, target in enumerate((2, 3, 6, 56, 57, 60, 596, 597, 600)):
+        first, repeated = samples[2*i:2*i+2]
+        check(first["frame"] == target and first["phase"] == ("boot", "menu", "scene")[i//3],
+              "step position")
+        check(dict(first, export=dict(first["export"], serial=repeated["export"]["serial"])) == repeated,
+              "step drift")
+        if prior:
+            check(first["main"] != prior["main"] and first["epoch"] != prior["epoch"] and
+                  first["registers"]["cpu.observed.ticks"] > prior["registers"]["cpu.observed.ticks"] and
+                  first["registers"]["thread.id"] == prior["registers"]["thread.id"], "step progress")
+        prior = first
+
+
 def verify(root, pin):
     raw = (root / "diagnostic.json").read_bytes()
     check(hashlib.sha256(raw).hexdigest() == pin, "receipt checksum")
     report = json.loads(raw)
-    check(report["binary"] == BINARY and report["pins"]["xex"] == XEX and
+    check(report["binary"] in BUILDS and BUILDS[report["binary"]] == report["result"] and
+          report["pins"]["xex"] == XEX and
           report["diagnostic"] == "stable" and report["stopped"] is report["physicalScan"] is True,
           "receipt identity")
-    expected = 24 if "phases" in report else 4
+    expected = 24 if "phases" in report else 18 if report.get("frameSteps") is True else 4
     check(len(report["samples"]) == expected, "coverage")
     for serial, sample, anchors in journal(root, report):
         verify_sample(root / "samples", serial, sample, anchors)
+    if expected == 18:
+        verify_steps(report["samples"])
     if expected == 24:
         for i, phase in enumerate(("boot", "menu", "scene")):
             before, *frozen, last = report["samples"][i*8:i*8+8]

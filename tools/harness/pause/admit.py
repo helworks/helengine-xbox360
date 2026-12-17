@@ -13,6 +13,10 @@ SERVER_SHA = "bb48f9356051053ed62dfbd3e130f15ef10da59c7774f4b97d544cfbcb9d6465"
 
 
 def main():
+    if os.environ.get("X360_POLL_BUDGET") == "1":
+        import budget
+        budget.install()
+        budget.verify_header(private.JIT)
     cpu = int(os.environ["CAPTURE_CPU"])
     private.check(cpu in (2, 6) and os.sched_getaffinity(0) == {2, 3, cpu}, "limits")
     # Keep the original verified launcher and journal. Add only the recorder
@@ -44,11 +48,11 @@ def main():
         private.a.started = observe
         try:
             digest = RESULT
-            if os.environ["MODE"] in ("verify", "measure"):
+            if os.environ["MODE"] in ("verify", "frames", "measure"):
                 import phases
                 digest = os.environ["BUILD_SHA"]
-                private.a.exercise = partial(phases.run, recorder=recorder)
-            if os.environ["MODE"] == "measure":
+                private.a.exercise = partial(phases.run, recorder=recorder, frames=os.environ["MODE"] == "frames")
+            if os.environ["MODE"] in ("frames", "measure"):
                 private.Mcp = guarded_client
             private.diagnostic("full" if os.environ["MODE"] == "measure" else "short", digest, CONTROL)
             recorder.mark()

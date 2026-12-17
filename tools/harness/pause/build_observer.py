@@ -1,5 +1,6 @@
 """Add two exact PowerPC observation points and an explicit RAM export to the sealed JIT build."""
 from pathlib import Path
+import os
 
 import private
 from observer import instrument
@@ -32,5 +33,8 @@ def render(sequence, application):
 
 
 if __name__ == "__main__":
+    if os.environ.get("X360_POLL_BUDGET") == "1":
+        import budget
+        budget.install()
     instrument.render = render
     private.build()
